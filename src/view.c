@@ -552,6 +552,8 @@ static void sec_probe(const gj *r, struct out *o)
             row(o, 1, 0, "Journal", "steps logged before they ran", "%lu lines, last \"%s\"",
                 (unsigned long)steps->count, nz(gj_sval(steps->last), "?"));
     }
+    if (gj_get_s(r, "probe_modes_note"))
+        row(o, 1, 0, "Other modes", NULL, "%s", gj_get_s(r, "probe_modes_note"));
     for (x = modes ? modes->first : NULL; x; x = x->next)
     {
         int m = gi_mode_from_key(gj_get_s(x, "mode"));

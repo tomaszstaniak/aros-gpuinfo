@@ -355,6 +355,10 @@ static void test_modes(void)
     gi_analyse(r);
     CHECK(!gi_modes_worth_running(r, why, sizeof(why)) && strstr(why, "cannot tell"),
           "old probe without scan-out data: modes not worth running, with the reason");
+    gj_put(r, "probe_modes_note", gj_strf("Other modes not run: %s.", why));
+    text = gi_text_report(r, &len);
+    CHECK(text && strstr(text, "Other modes not run: this system cannot tell"), "the reason is in the text report");
+    free(text);
     gj_free(r);
 }
 
