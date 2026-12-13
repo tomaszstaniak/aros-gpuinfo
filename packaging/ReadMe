@@ -28,6 +28,13 @@ of the Summary.
 The Project menu also opens a saved report and compares the report shown
 with an earlier "good" one.
 
+Keyboard: Tab moves between the two lists and the buttons, the arrow keys
+choose a section or a row (the line under the rows shows the chosen row in
+full), and the underlined letter presses a button while no button has the
+focus. Every action is also in the menus with a Right-Amiga shortcut:
+R collect again, N notes, T render test, C copy section, S save, O open,
+D compare, Q quit.
+
 
 Using it from a Shell
 ---------------------

@@ -793,9 +793,9 @@ static Object *button(const char *label, const char *help)
 static Object *rowlist(Object **list)
 {
     return ListviewObject,
-        MUIA_CycleChain, 1,
         MUIA_Listview_List, (IPTR)(*list = ListObject,
             InputListFrame,
+            MUIA_CycleChain, 1,
             MUIA_List_Format, (IPTR)"MIW=15 MAW=35 BAR,MIW=25 MAW=60 BAR,MIW=5 MAW=40",
             MUIA_List_Title, TRUE,
             MUIA_List_ConstructHook, (IPTR)&constructHook,
@@ -856,9 +856,9 @@ static int build(void)
                 Child, HGroup,
                     Child, ListviewObject,
                         MUIA_HorizWeight, 22,
-                        MUIA_CycleChain, 1,
                         MUIA_Listview_List, (IPTR)(G.sections = ListObject,
                             InputListFrame,
+                            MUIA_CycleChain, 1,
                             MUIA_List_AdjustWidth, TRUE,
                             MUIA_List_ConstructHook, MUIV_List_ConstructHook_String,
                             MUIA_List_DestructHook, MUIV_List_DestructHook_String,
@@ -955,7 +955,9 @@ static int build(void)
     DoMethod(cCopy, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_CMP_COPY);
     DoMethod(cSave, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_CMP_SAVE);
     DoMethod(cClose, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_CMP_CLOSE);
-    set(G.win, MUIA_Window_DefaultObject, (IPTR)G.sections);
+    /* No default object: a list that is the default object takes every key,
+       and Zune tries the buttons' underlined letters only after it. The
+       sections list gets the arrow keys once Tab or a click activates it. */
     return 1;
 }
 
