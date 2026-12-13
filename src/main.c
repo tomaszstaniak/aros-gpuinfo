@@ -1,0 +1,237 @@
+/*
+ * GPUInfo: the program. From Workbench it opens the window; from a Shell it
+ * collects and prints or saves a report, compares two, or runs the render
+ * test after saving the passive report.
+ *
+ *   GPUInfo                          text report to the Shell
+ *   GPUInfo JSON                     JSON report to the Shell
+ *   GPUInfo REPORT=RAM:gpu.txt       text report to a file (JSON with JSON)
+ *   GPUInfo APP=... SYMPTOM=... STEPS=... WINDOW|FULLSCREEN
+ *   GPUInfo PROBE [REPORT=...]       passive report saved first, then the
+ *                                    render test in its own process
+ *   GPUInfo COMPARE=good.json WITH=bad.json
+ *   GPUInfo GUI [OPEN=report.json]   the window from a Shell
+ *
+ * Return codes: 0 done, 5 COMPARE found differences, 10 a file could not
+ * be read or written, 20 the report could not be made at all.
+ */
+#include "platform.h"
+#include "gpuinfo.h"
+#include "probe_run.h"
+#include "gui.h"
+
+#include <proto/icon.h>
+#include <workbench/startup.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+const char version_tag[] = "$VER: GPUInfo 0.1 (13.12.2026)";
+
+struct Library *OOPBase;
+struct Library *CyberGfxBase;
+
+enum
+{
+    A_JSON, A_REPORT, A_APP, A_APPVERSION, A_SYMPTOM, A_STEPS, A_WINDOW, A_FULLSCREEN,
+    A_PROBE, A_PROBETIMEOUT, A_COMPARE, A_WITH, A_OPEN, A_GUI, A_QUIET, A_ENTRY, A_DONEFILE, A_COUNT
+};
+
+static const char template_[] =
+    "JSON/S,REPORT/K,APP=APPLICATION/K,APPVERSION/K,SYMPTOM/K,STEPS/K,WINDOW/S,FULLSCREEN/S,"
+    "PROBE/S,PROBETIMEOUT/K/N,COMPARE/K,WITH/K,OPEN/K,GUI/S,QUIET/S,ENTRY/K,DONEFILE/K";
+
+static void fill_incident(struct gi_incident *inc, IPTR *a)
+{
+    memset(inc, 0, sizeof(*inc));
+#define CP(dst, idx) if (a[idx]) snprintf(dst, sizeof(dst), "%s", (const char *)a[idx])
+    CP(inc->application, A_APP);
+    CP(inc->app_version, A_APPVERSION);
+    CP(inc->symptom, A_SYMPTOM);
+    CP(inc->steps, A_STEPS);
+#undef CP
+    if (a[A_WINDOW])
+        strcpy(inc->presentation, "window");
+    else if (a[A_FULLSCREEN])
+        strcpy(inc->presentation, "fullscreen");
+}
+
+static int emit(const char *text, size_t len, const char *path, int quiet)
+{
+    char err[200];
+    if (path)
+    {
+        if (!gi_save_file(path, text, len, err, sizeof(err)))
+        {
+            fprintf(stderr, "GPUInfo: %s\n", err);
+            return 0;
+        }
+        if (!quiet)
+            printf("GPUInfo: report saved to %s\n", path);
+        return 1;
+    }
+    fwrite(text, 1, len, stdout);
+    fflush(stdout);
+    return 1;
+}
+
+static char *render(const gj *r, int json, size_t *len)
+{
+    return json ? gj_to_string(r, 2, len) : gi_text_report(r, len);
+}
+
+static int run_compare(IPTR *a)
+{
+    char err[240];
+    gj *good, *bad, *cmp;
+    char *out;
+    size_t len;
+    int rc;
+    if (!a[A_WITH])
+    {
+        fprintf(stderr, "GPUInfo: COMPARE needs WITH=<bad report>\n");
+        return RETURN_ERROR;
+    }
+    if (!(good = gi_load_report((const char *)a[A_COMPARE], err, sizeof(err))))
+    {
+        fprintf(stderr, "GPUInfo: %s\n", err);
+        return RETURN_ERROR;
+    }
+    if (!(bad = gi_load_report((const char *)a[A_WITH], err, sizeof(err))))
+    {
+        fprintf(stderr, "GPUInfo: %s\n", err);
+        gj_free(good);
+        return RETURN_ERROR;
+    }
+    gi_analyse(good);
+    gi_analyse(bad);
+    cmp = gi_compare(good, bad);
+    out = cmp ? (a[A_JSON] ? gj_to_string(cmp, 2, &len) : gi_compare_text(cmp, &len)) : NULL;
+    if (!out)
+        rc = RETURN_FAIL;
+    else
+    {
+        const gj *ch = gj_get(cmp, "changes");
+        rc = emit(out, len, (const char *)a[A_REPORT], a[A_QUIET] != 0) ?
+             ((ch && ch->count) ? RETURN_WARN : RETURN_OK) : RETURN_ERROR;
+    }
+    free(out);
+    gj_free(cmp);
+    gj_free(good);
+    gj_free(bad);
+    return rc;
+}
+
+static int run_shell(IPTR *a)
+{
+    struct gi_options opts;
+    gj *r;
+    char *out;
+    size_t len;
+    int rc = RETURN_OK;
+    const char *path = (const char *)a[A_REPORT];
+
+    memset(&opts, 0, sizeof(opts));
+    fill_incident(&opts.incident, a);
+    /* the window collects through this program and says where it came from */
+    opts.entry = (a[A_ENTRY] && !strcmp((const char *)a[A_ENTRY], "workbench")) ? "workbench" : "shell";
+    if (!(r = gi_collect(&opts, NULL, NULL)))
+    {
+        fprintf(stderr, "GPUInfo: out of memory\n");
+        return RETURN_FAIL;
+    }
+
+    if (a[A_PROBE])
+    {
+        char err[240], saved[300];
+        long timeout = a[A_PROBETIMEOUT] ? *(LONG *)a[A_PROBETIMEOUT] : 60;
+        /* The passive report goes to disk before anything opens OpenGL */
+        if (!(out = gj_to_string(r, 2, &len)))
+            return RETURN_FAIL;
+        if (path)
+            snprintf(saved, sizeof(saved), "%s", path);
+        else
+            snprintf(saved, sizeof(saved), "PROGDIR:GPUInfo-passive.json");
+        if (!gi_save_file(saved, out, len, err, sizeof(err)))
+        {
+            snprintf(saved, sizeof(saved), "T:GPUInfo-passive.json");
+            if (!gi_save_file(saved, out, len, err, sizeof(err)))
+            {
+                fprintf(stderr, "GPUInfo: the passive report could not be saved (%s); the render test is not run\n", err);
+                free(out);
+                gj_free(r);
+                return RETURN_ERROR;
+            }
+        }
+        free(out);
+        if (!a[A_QUIET])
+            printf("GPUInfo: passive report saved to %s; starting the render test (up to %ld s)\n", saved, timeout);
+        if (!gi_probe_run(r, timeout, NULL, NULL, err, sizeof(err)))
+            fprintf(stderr, "GPUInfo: render test: %s\n", err);
+        gi_analyse(r);
+    }
+
+    out = render(r, a[A_JSON] != 0, &len);
+    if (!out)
+        rc = RETURN_FAIL;
+    else if (!emit(out, len, path, a[A_QUIET] != 0))
+        rc = RETURN_ERROR;
+    free(out);
+    gj_free(r);
+    return rc;
+}
+
+int main(int argc, char **argv)
+{
+    IPTR a[A_COUNT];
+    struct RDArgs *rd = NULL;
+    int rc = RETURN_OK;
+
+    (void)argv;
+    if (!(OOPBase = OpenLibrary((CONST_STRPTR)"oop.library", 0)))
+    {
+        if (argc)
+            fprintf(stderr, "GPUInfo: oop.library is missing\n");
+        return RETURN_FAIL;
+    }
+    CyberGfxBase = OpenLibrary((CONST_STRPTR)"cybergraphics.library", 0);
+
+    if (argc == 0)
+    {
+        rc = gi_gui_run("workbench", NULL);
+        goto out;
+    }
+    memset(a, 0, sizeof(a));
+    if (!(rd = ReadArgs((CONST_STRPTR)template_, (void *)a, NULL)))
+    {
+        PrintFault(IoErr(), (CONST_STRPTR)"GPUInfo");
+        rc = RETURN_ERROR;
+        goto out;
+    }
+    if (!a[A_GUI] && !a[A_OPEN])
+    {
+        /* unattended: a missing volume is an error, not a requester */
+        ((struct Process *)FindTask(NULL))->pr_WindowPtr = (APTR)-1;
+    }
+    if (a[A_GUI] || a[A_OPEN])
+        rc = gi_gui_run("shell", (const char *)a[A_OPEN]);
+    else if (a[A_COMPARE])
+        rc = run_compare(a);
+    else
+        rc = run_shell(a);
+    if (rd && a[A_DONEFILE])
+    {
+        /* written last: the window waits for it */
+        char line[32], err[120];
+        snprintf(line, sizeof(line), "rc=%d\n", rc);
+        gi_save_file((const char *)a[A_DONEFILE], line, strlen(line), err, sizeof(err));
+    }
+out:
+    if (rd)
+        FreeArgs(rd);
+    if (CyberGfxBase)
+        CloseLibrary(CyberGfxBase);
+    CloseLibrary(OOPBase);
+    return rc;
+}

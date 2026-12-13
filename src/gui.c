@@ -1,0 +1,1114 @@
+/*
+ * GPUInfo: the Zune window.
+ *
+ * The window shows one snapshot at a time. A new collection runs as a
+ * separate GPUInfo process (the same code the Shell runs) writing a JSON
+ * file; the window waits for it without blocking and swaps the snapshot
+ * only when the new one has arrived, so a slow or crashing sensor provider
+ * never freezes or closes the window, and a failed collection keeps the
+ * last good snapshot. The render test also runs in its own process, after
+ * the passive snapshot has been saved.
+ */
+#include "platform.h"
+#include "gpuinfo.h"
+#include "gui.h"
+#include "probe_run.h"
+#include "collect.h"
+
+#include <libraries/mui.h>
+#include <libraries/asl.h>
+#include <libraries/iffparse.h>
+#include <libraries/gadtools.h>
+#include <devices/timer.h>
+#include <devices/clipboard.h>
+#include <proto/muimaster.h>
+#include <proto/asl.h>
+#include <proto/iffparse.h>
+#include <proto/alib.h>
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+struct Library *MUIMasterBase;
+struct Library *AslBase;
+struct Library *IFFParseBase;
+
+extern const char version_tag[];
+
+#ifndef MAKE_ID
+#define MAKE_ID(a, b, c, d) ((ULONG)(a) << 24 | (ULONG)(b) << 16 | (ULONG)(c) << 8 | (ULONG)(d))
+#endif
+
+enum
+{
+    ID_COLLECT = 1, ID_NOTES, ID_PROBE, ID_COPY, ID_COPYALL, ID_SAVE, ID_OPEN, ID_COMPARE, ID_SECTION,
+    ID_NOTES_OK, ID_NOTES_CANCEL, ID_ABOUT, ID_CMP_COPY, ID_CMP_SAVE, ID_CMP_CLOSE, ID_QUIT, ID_ROW
+};
+
+/*** State *******************************************************************/
+
+static struct
+{
+    Object *app, *win, *status, *sections, *rows, *detail, *btnCollect, *btnNotes, *btnProbe, *btnCopy, *btnSave;
+    Object *nwin, *nApp, *nVer, *nSym, *nSteps, *nPres;
+    Object *cwin, *crows, *cstatus;
+    gj *snap;               /* the snapshot shown; never NULL after start */
+    char snap_origin[360];  /* "Collected 17:20:43" or "Opened RAM:x.json" */
+    int secmap[GI_SEC_COUNT], nsec, cursec;
+    struct gi_incident incident;
+    const char *entry;
+    /* collection in another process */
+    int collecting;
+    long collect_start;
+    char cjson[64], cdone[64];
+    /* render test */
+    int probing;
+    struct gi_probe probe;
+    /* comparison */
+    gj *cmp;
+    /* polling timer */
+    struct MsgPort *tport;
+    struct timerequest *treq;
+    int tpending;
+} G;
+
+/*** Rows in a List *********************************************************/
+
+struct lrow
+{
+    int level, severity;
+    char *label, *value, *note;
+};
+
+static char *clean_dup(const char *s)
+{
+    char *d = strdup(s ? s : ""), *p;
+    if (!d)
+        return NULL;
+    for (p = d; *p; p++)
+        if ((unsigned char)*p < 0x20 || *p == 0x7f)
+            *p = ' ';
+    return d;
+}
+
+AROS_UFH3S(APTR, rowConstruct,
+    AROS_UFHA(struct Hook *, h, A0),
+    AROS_UFHA(APTR, pool, A2),
+    AROS_UFHA(struct gi_row *, src, A1))
+{
+    AROS_USERFUNC_INIT
+    struct lrow *r = calloc(1, sizeof(*r));
+    (void)h; (void)pool;
+    if (!r)
+        return NULL;
+    r->level = src->level;
+    r->severity = src->severity;
+    r->label = clean_dup(src->label);
+    r->value = clean_dup(src->value);
+    r->note = clean_dup(src->note);
+    return r;
+    AROS_USERFUNC_EXIT
+}
+
+AROS_UFH3S(void, rowDestruct,
+    AROS_UFHA(struct Hook *, h, A0),
+    AROS_UFHA(APTR, pool, A2),
+    AROS_UFHA(struct lrow *, r, A1))
+{
+    AROS_USERFUNC_INIT
+    (void)h; (void)pool;
+    if (r)
+    {
+        free(r->label);
+        free(r->value);
+        free(r->note);
+        free(r);
+    }
+    AROS_USERFUNC_EXIT
+}
+
+AROS_UFH3S(LONG, rowDisplay,
+    AROS_UFHA(struct Hook *, h, A0),
+    AROS_UFHA(char **, col, A2),
+    AROS_UFHA(struct lrow *, r, A1))
+{
+    AROS_USERFUNC_INIT
+    static char lbl[300], val[700];
+    (void)h;
+    if (!r)
+    {
+        col[0] = (char *)"\33bField";
+        col[1] = (char *)"\33bValue";
+        col[2] = (char *)"\33bSource or remark";
+        return 0;
+    }
+    if (r->level == 0)
+        snprintf(lbl, sizeof(lbl), "\33b%s%s", r->severity >= 2 ? "! " : "", r->label ? r->label : "");
+    else
+        snprintf(lbl, sizeof(lbl), "%s%s%s", r->level > 1 ? "    " : "  ", r->severity >= 2 ? "! " : "",
+                 r->label ? r->label : "");
+    if (r->severity >= 2)
+        snprintf(val, sizeof(val), "\33b%s", r->value ? r->value : "");
+    else if (r->severity == 1)
+        snprintf(val, sizeof(val), "\33i%s", r->value ? r->value : "");
+    else
+        snprintf(val, sizeof(val), "%s", r->value ? r->value : "");
+    col[0] = lbl;
+    col[1] = val;
+    col[2] = r->note ? r->note : (char *)"";
+    return 0;
+    AROS_USERFUNC_EXIT
+}
+
+static struct Hook constructHook, destructHook, displayHook;
+
+static void add_row(void *ud, const struct gi_row *row)
+{
+    DoMethod((Object *)ud, MUIM_List_InsertSingle, (IPTR)row, MUIV_List_Insert_Bottom);
+}
+
+/*** Showing the snapshot ***************************************************/
+
+static void set_status(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void set_status(const char *fmt, ...)
+{
+    static char buf[400];
+    char *p;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    for (p = buf; *p; p++)
+        if ((unsigned char)*p < 0x20)
+            *p = ' ';
+    set(G.status, MUIA_Text_Contents, (IPTR)buf);
+}
+
+static void show_section(void)
+{
+    set(G.rows, MUIA_List_Quiet, TRUE);
+    DoMethod(G.rows, MUIM_List_Clear);
+    if (G.snap && G.cursec >= 0)
+        gi_view_section(G.snap, G.cursec, add_row, G.rows);
+    set(G.rows, MUIA_List_Quiet, FALSE);
+    if (G.detail)
+        set(G.detail, MUIA_Text_Contents, (IPTR)"Select a row to see it in full.");
+}
+
+static void fill_sections(void)
+{
+    static char titles[GI_SEC_COUNT][64];
+    int s, keep = G.cursec, activate = 0;
+    set(G.sections, MUIA_List_Quiet, TRUE);
+    DoMethod(G.sections, MUIM_List_Clear);
+    G.nsec = 0;
+    for (s = 0; s < GI_SEC_COUNT; s++)
+    {
+        const gj *w = gj_get(G.snap, "warnings");
+        if (!gi_section_present(G.snap, s))
+            continue;
+        if (s == GI_SEC_SUMMARY && w && w->count)
+            snprintf(titles[s], sizeof(titles[s]), "%s (%lu)", gi_section_title(s), (unsigned long)w->count);
+        else if (s == GI_SEC_ADAPTERS && gj_path(G.snap, "pci.display_controllers"))
+            snprintf(titles[s], sizeof(titles[s]), "%s (%lu)", gi_section_title(s),
+                     (unsigned long)gj_path(G.snap, "pci.display_controllers")->count);
+        else if (s == GI_SEC_SENSORS && gj_path(G.snap, "sensors.objects"))
+            snprintf(titles[s], sizeof(titles[s]), "%s (%lu)", gi_section_title(s),
+                     (unsigned long)gj_path(G.snap, "sensors.objects")->count);
+        else
+            snprintf(titles[s], sizeof(titles[s]), "%s", gi_section_title(s));
+        if (s == keep)
+            activate = G.nsec;
+        G.secmap[G.nsec++] = s;
+        DoMethod(G.sections, MUIM_List_InsertSingle, (IPTR)titles[s], MUIV_List_Insert_Bottom);
+    }
+    set(G.sections, MUIA_List_Quiet, FALSE);
+    G.cursec = G.nsec ? G.secmap[activate] : -1;
+    nnset(G.sections, MUIA_List_Active, activate);
+    show_section();
+}
+
+static void show_snapshot(void)
+{
+    const gj *w = gj_get(G.snap, "warnings"), *x;
+    unsigned long warnings = 0, notes;
+    for (x = w ? w->first : NULL; x; x = x->next)
+    {
+        const char *sev = gj_get_s(x, "severity");
+        if (sev && strcmp(sev, "info"))
+            warnings++;
+    }
+    notes = (w ? (unsigned long)w->count : 0ul) - warnings;
+    fill_sections();
+    set_status("%s. %lu warning%s, %lu note%s.%s", G.snap_origin, warnings, warnings == 1 ? "" : "s", notes,
+               notes == 1 ? "" : "s", gj_get(G.snap, "probe") ? "" : " Passive: no OpenGL was used.");
+}
+
+static void replace_snapshot(gj *r, const char *origin)
+{
+    gj_free(G.snap);
+    G.snap = r;
+    snprintf(G.snap_origin, sizeof(G.snap_origin), "%s", origin);
+    show_snapshot();
+}
+
+/*** Timer for polling ******************************************************/
+
+static void arm_timer(void)
+{
+    if (!G.treq || G.tpending)
+        return;
+    G.treq->tr_node.io_Command = TR_ADDREQUEST;
+    G.treq->tr_time.tv_secs = 0;
+    G.treq->tr_time.tv_micro = 250000;
+    SendIO((struct IORequest *)G.treq);
+    G.tpending = 1;
+}
+
+/*** Collection in another process ******************************************/
+
+static void busy_buttons(void)
+{
+    set(G.btnCollect, MUIA_Disabled, G.collecting || G.probing);
+    set(G.btnProbe, MUIA_Disabled, G.collecting);
+}
+
+static int program_path(char *buf, size_t len)
+{
+    char name[108];
+    if (!NameFromLock(GetProgramDir(), (STRPTR)buf, (LONG)len))
+        return 0;
+    if (Cli() && GetProgramName((STRPTR)name, sizeof(name)))
+        AddPart((STRPTR)buf, FilePart((CONST_STRPTR)name), (LONG)len);
+    else
+        AddPart((STRPTR)buf, FilePart((CONST_STRPTR)FindTask(NULL)->tc_Node.ln_Name), (LONG)len);
+    return 1;
+}
+
+static void collect_inprocess(void)
+{
+    struct gi_options opts;
+    gj *r;
+    memset(&opts, 0, sizeof(opts));
+    opts.entry = G.entry;
+    opts.incident = G.incident;
+    set(G.app, MUIA_Application_Sleep, TRUE);
+    r = gi_collect(&opts, NULL, NULL);
+    set(G.app, MUIA_Application_Sleep, FALSE);
+    if (r)
+    {
+        char origin[80];
+        snprintf(origin, sizeof(origin), "Collected %s (in the window's process)",
+                 gj_sval(gj_path(r, "capture.time")) ? gj_sval(gj_path(r, "capture.time")) : "");
+        replace_snapshot(r, origin);
+    }
+}
+
+static void start_collect(void)
+{
+    char prog[300], cmd[600];
+    BPTR in, out;
+    if (G.collecting || G.probing)
+        return;
+    if (!program_path(prog, sizeof(prog)))
+    {
+        collect_inprocess();
+        return;
+    }
+    snprintf(G.cjson, sizeof(G.cjson), "T:GPUInfo-snap-%08lx.json", (unsigned long)(IPTR)FindTask(NULL));
+    snprintf(G.cdone, sizeof(G.cdone), "T:GPUInfo-snap-%08lx.done", (unsigned long)(IPTR)FindTask(NULL));
+    DeleteFile((CONST_STRPTR)G.cjson);
+    DeleteFile((CONST_STRPTR)G.cdone);
+    snprintf(cmd, sizeof(cmd), "\"%s\" JSON QUIET ENTRY=%s REPORT=\"%s\" DONEFILE=\"%s\"", prog, G.entry, G.cjson,
+             G.cdone);
+    in = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE);
+    out = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
+    if (SystemTags((CONST_STRPTR)cmd, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out, SYS_Asynch, TRUE,
+                   NP_StackSize, 262144, TAG_DONE) == -1)
+    {
+        if (in)
+            Close(in);
+        if (out)
+            Close(out);
+        collect_inprocess();
+        return;
+    }
+    G.collecting = 1;
+    G.collect_start = gi_now_ms();
+    busy_buttons();
+    set_status("Collecting... (the snapshot shown stays until the new one is complete)");
+    arm_timer();
+}
+
+static void poll_collect(void)
+{
+    char rc[32], err[300];
+    BPTR l;
+    gj *r;
+    if (!G.collecting)
+        return;
+    if (!(l = Lock((CONST_STRPTR)G.cdone, SHARED_LOCK)))
+    {
+        if (gi_now_ms() - G.collect_start > 60000)
+        {
+            G.collecting = 0;
+            busy_buttons();
+            set_status("The collection did not finish within 60 s; the snapshot shown is kept. "
+                       "A driver may be hanging.");
+        }
+        return;
+    }
+    UnLock(l);
+    G.collecting = 0;
+    busy_buttons();
+    gi_read_small_file(G.cdone, rc, sizeof(rc));
+    DeleteFile((CONST_STRPTR)G.cdone);
+    r = gi_load_report(G.cjson, err, sizeof(err));
+    DeleteFile((CONST_STRPTR)G.cjson);
+    if (!r)
+    {
+        set_status("The collection failed (%s, %s); the snapshot shown is kept.", rc, err);
+        return;
+    }
+    gi_set_incident(r, &G.incident);
+    gi_analyse(r);
+    {
+        char origin[80];
+        snprintf(origin, sizeof(origin), "Collected %s",
+                 gj_sval(gj_path(r, "capture.time")) ? gj_sval(gj_path(r, "capture.time")) : "");
+        replace_snapshot(r, origin);
+    }
+}
+
+/*** Files *******************************************************************/
+
+static struct Window *intui_window(Object *win)
+{
+    struct Window *w = NULL;
+    get(win, MUIA_Window_Window, &w);
+    return w;
+}
+
+static int ask_file(Object *win, const char *title, int save, const char *initial, char *out, size_t len)
+{
+    struct FileRequester *fr;
+    int ok = 0;
+    if (!AslBase)
+        return 0;
+    fr = AllocAslRequestTags(ASL_FileRequest, ASLFR_TitleText, (IPTR)title, ASLFR_DoSaveMode, save,
+                             ASLFR_InitialFile, (IPTR)initial, ASLFR_InitialDrawer, (IPTR)"RAM:", TAG_DONE);
+    if (!fr)
+        return 0;
+    set(G.app, MUIA_Application_Sleep, TRUE);
+    if (AslRequestTags(fr, ASLFR_Window, (IPTR)intui_window(win), TAG_DONE) && fr->fr_File && fr->fr_File[0])
+    {
+        snprintf(out, len, "%s", fr->fr_Drawer ? (const char *)fr->fr_Drawer : "");
+        AddPart((STRPTR)out, fr->fr_File, (LONG)len);
+        ok = 1;
+    }
+    set(G.app, MUIA_Application_Sleep, FALSE);
+    FreeAslRequest(fr);
+    return ok;
+}
+
+static int ends_with(const char *s, const char *suffix)
+{
+    size_t a = strlen(s), b = strlen(suffix);
+    return a >= b && !strcasecmp(s + a - b, suffix);
+}
+
+/* name.json: JSON only; name.txt: text only; anything else: both */
+static void save_report(const gj *r, const char *path, char *msg, size_t msglen)
+{
+    char err[240], p2[300];
+    size_t len;
+    char *text;
+    int json = ends_with(path, ".json"), txt = ends_with(path, ".txt"), ok = 1;
+    msg[0] = 0;
+    if (!txt)
+    {
+        snprintf(p2, sizeof(p2), json ? "%s" : "%s.json", path);
+        text = gj_to_string(r, 2, &len);
+        if (!text || !gi_save_file(p2, text, len, err, sizeof(err)))
+        {
+            snprintf(msg, msglen, "Not saved: %s", text ? err : "out of memory");
+            ok = 0;
+        }
+        free(text);
+    }
+    if (ok && !json)
+    {
+        snprintf(p2, sizeof(p2), txt ? "%s" : "%s.txt", path);
+        text = gi_text_report(r, &len);
+        if (!text || !gi_save_file(p2, text, len, err, sizeof(err)))
+        {
+            snprintf(msg, msglen, "Not saved: %s", text ? err : "out of memory");
+            ok = 0;
+        }
+        free(text);
+    }
+    if (ok)
+    {
+        if (json || txt)
+            snprintf(msg, msglen, "Saved %s", path);
+        else
+            snprintf(msg, msglen, "Saved %s.json and %s.txt", path, path);
+    }
+}
+
+static void do_save(void)
+{
+    char path[300], msg[700];
+    if (!ask_file(G.win, "Save GPUInfo report (name.json, name.txt, or a name for both)", 1, "gpuinfo-report",
+                  path, sizeof(path)))
+        return;
+    save_report(G.snap, path, msg, sizeof(msg));
+    set_status("%s", msg);
+}
+
+static void do_open(void)
+{
+    char path[300], err[300];
+    gj *r;
+    if (!ask_file(G.win, "Open a GPUInfo report (.json)", 0, "", path, sizeof(path)))
+        return;
+    if (!(r = gi_load_report(path, err, sizeof(err))))
+    {
+        set_status("Not opened: %s. The snapshot shown is unchanged.", err);
+        return;
+    }
+    gi_analyse(r);
+    {
+        char origin[360];
+        snprintf(origin, sizeof(origin), "Opened %s (captured %s)", path,
+                 gj_sval(gj_path(r, "capture.time")) ? gj_sval(gj_path(r, "capture.time")) : "?");
+        replace_snapshot(r, origin);
+    }
+}
+
+/*** Clipboard ***************************************************************/
+
+static int to_clipboard(const char *text, size_t len)
+{
+    struct IFFHandle *iff;
+    int ok = 0;
+    if (!IFFParseBase || !(iff = AllocIFF()))
+        return 0;
+    if ((iff->iff_Stream = (IPTR)OpenClipboard(0)))
+    {
+        InitIFFasClip(iff);
+        if (!OpenIFF(iff, IFFF_WRITE))
+        {
+            if (!PushChunk(iff, MAKE_ID('F', 'T', 'X', 'T'), ID_FORM, IFFSIZE_UNKNOWN) &&
+                !PushChunk(iff, 0, MAKE_ID('C', 'H', 'R', 'S'), IFFSIZE_UNKNOWN))
+            {
+                ok = WriteChunkBytes(iff, (APTR)text, (LONG)len) == (LONG)len;
+                PopChunk(iff);
+                PopChunk(iff);
+            }
+            CloseIFF(iff);
+        }
+        CloseClipboard((struct ClipboardHandle *)iff->iff_Stream);
+    }
+    FreeIFF(iff);
+    return ok;
+}
+
+struct tbuf
+{
+    char *p;
+    size_t len, cap;
+};
+
+static void tb_row(void *ud, const struct gi_row *r)
+{
+    struct tbuf *t = ud;
+    char line[1400];
+    size_t n;
+    if (r->level == 0)
+        snprintf(line, sizeof(line), "%s%s%s\n", r->label, *r->value ? ": " : "", r->value);
+    else
+        snprintf(line, sizeof(line), "  %-26s %s%s%s%s\n", r->label, r->value, *r->note ? "  (" : "", r->note,
+                 *r->note ? ")" : "");
+    n = strlen(line);
+    if (t->len + n + 1 > t->cap)
+    {
+        size_t cap = t->cap ? t->cap * 2 : 4096;
+        char *np;
+        while (cap < t->len + n + 1)
+            cap *= 2;
+        if (!(np = realloc(t->p, cap)))
+            return;
+        t->p = np;
+        t->cap = cap;
+    }
+    memcpy(t->p + t->len, line, n + 1);
+    t->len += n;
+}
+
+static void do_copy(int all)
+{
+    char *text;
+    size_t len = 0;
+    struct tbuf t = { NULL, 0, 0 };
+    if (all)
+        text = gi_text_report(G.snap, &len);
+    else
+    {
+        if (G.cursec < 0)
+            return;
+        gi_view_section(G.snap, G.cursec, tb_row, &t);
+        text = t.p;
+        len = t.len;
+    }
+    if (text && to_clipboard(text, len))
+        set_status("Copied %s to the clipboard (%lu bytes).", all ? "the whole report" : gi_section_title(G.cursec),
+                   (unsigned long)len);
+    else
+        set_status("Nothing was copied: the clipboard could not be written.");
+    free(text);
+}
+
+/*** Incident notes **********************************************************/
+
+static const char *presentations[] = { "Not given", "In a window", "Full screen", NULL };
+
+static void notes_open(void)
+{
+    set(G.nApp, MUIA_String_Contents, (IPTR)G.incident.application);
+    set(G.nVer, MUIA_String_Contents, (IPTR)G.incident.app_version);
+    set(G.nSym, MUIA_String_Contents, (IPTR)G.incident.symptom);
+    set(G.nSteps, MUIA_String_Contents, (IPTR)G.incident.steps);
+    set(G.nPres, MUIA_Cycle_Active, !strcmp(G.incident.presentation, "window") ? 1 :
+        !strcmp(G.incident.presentation, "fullscreen") ? 2 : 0);
+    set(G.nwin, MUIA_Window_Open, TRUE);
+    set(G.nwin, MUIA_Window_ActiveObject, (IPTR)G.nApp);
+}
+
+static void notes_apply(void)
+{
+    STRPTR s = NULL;
+    IPTR act = 0;
+#define TAKE(obj, field) s = NULL; get(obj, MUIA_String_Contents, &s); \
+    snprintf(G.incident.field, sizeof(G.incident.field), "%s", s ? (const char *)s : "")
+    TAKE(G.nApp, application);
+    TAKE(G.nVer, app_version);
+    TAKE(G.nSym, symptom);
+    TAKE(G.nSteps, steps);
+#undef TAKE
+    get(G.nPres, MUIA_Cycle_Active, &act);
+    snprintf(G.incident.presentation, sizeof(G.incident.presentation), "%s",
+             act == 1 ? "window" : act == 2 ? "fullscreen" : "");
+    set(G.nwin, MUIA_Window_Open, FALSE);
+    if (G.snap)
+    {
+        gi_set_incident(G.snap, &G.incident);
+        gi_analyse(G.snap);
+        show_snapshot();
+    }
+}
+
+/*** Render test *************************************************************/
+
+static void start_probe(void)
+{
+    char saved[300], err[240], *text;
+    size_t len;
+    LONG ok;
+    if (G.collecting || G.probing)
+        return;
+    ok = MUI_Request(G.app, G.win, 0, (CONST_STRPTR)"GPUInfo render test", (CONST_STRPTR)"_Run|_Cancel",
+                     (CONST_STRPTR)"The render test opens a small window on this screen and creates its own\n"
+                     "OpenGL context to check colours, blending, clipping, textures, resizing\n"
+                     "and what the window shows.\n\n"
+                     "The current passive report is saved first in GPUInfo's drawer\n"
+                     "(GPUInfo-passive.json, or in T: if the drawer cannot be written).\n"
+                     "If the graphics driver stops the whole system, that file remains.\n\n"
+                     "It replaces ENV:VirGL-Status with this test's result, and its results\n"
+                     "describe this test's context, not the program you are reporting.", NULL);
+    if (ok != 1)
+        return;
+    if (!(text = gj_to_string(G.snap, 2, &len)))
+        return;
+    snprintf(saved, sizeof(saved), "PROGDIR:GPUInfo-passive.json");
+    if (!gi_save_file(saved, text, len, err, sizeof(err)))
+    {
+        snprintf(saved, sizeof(saved), "T:GPUInfo-passive.json");
+        if (!gi_save_file(saved, text, len, err, sizeof(err)))
+        {
+            free(text);
+            set_status("The passive report could not be saved (%s); the render test was not started.", err);
+            return;
+        }
+    }
+    free(text);
+    if (!gi_probe_start(&G.probe, 90, err, sizeof(err)))
+    {
+        set_status("The render test could not be started: %s", err);
+        return;
+    }
+    G.probing = 1;
+    busy_buttons();
+    set(G.btnProbe, MUIA_ShortHelp, (IPTR)"Stop waiting for the render test");
+    set_status("Render test running (passive report saved to %s). Press Render test again to stop waiting.", saved);
+    arm_timer();
+}
+
+static void finish_probe(int cancelled)
+{
+    const char *st, *ff;
+    G.probing = 0;
+    busy_buttons();
+    set(G.btnProbe, MUIA_ShortHelp, (IPTR)"Run the optional OpenGL test after saving the passive report");
+    gi_probe_finish(&G.probe, G.snap, cancelled);
+    gi_analyse(G.snap);
+    G.cursec = GI_SEC_PROBE;
+    show_snapshot();
+    st = gj_sval(gj_path(G.snap, "probe.status"));
+    ff = gj_sval(gj_path(G.snap, "probe.first_failure"));
+    set_status("Render test: %s%s%s", st ? st : "?", ff ? ": " : "", ff ? ff : "");
+}
+
+static void poll_probe(void)
+{
+    if (!G.probing)
+        return;
+    if (gi_probe_poll(&G.probe))
+        finish_probe(0);
+    else
+        set_status("Render test running: %s", G.probe.last);
+}
+
+/*** Comparison **************************************************************/
+
+static void compare_show(void)
+{
+    const gj *ch = gj_get(G.cmp, "changes"), *n = gj_get(G.cmp, "notes"), *x;
+    struct gi_row r;
+    char lbl[200], val[600];
+    static char st[300];
+    set(G.crows, MUIA_List_Quiet, TRUE);
+    DoMethod(G.crows, MUIM_List_Clear);
+    for (x = ch ? ch->first : NULL; x; x = x->next)
+    {
+        snprintf(lbl, sizeof(lbl), "%s: %s", gj_get_s(x, "group") ? gj_get_s(x, "group") : "?",
+                 gj_get_s(x, "subject") ? gj_get_s(x, "subject") : "?");
+        snprintf(val, sizeof(val), "%s: %s -> %s", gj_get_s(x, "field") ? gj_get_s(x, "field") : "?",
+                 gj_get_s(x, "good") ? gj_get_s(x, "good") : "?", gj_get_s(x, "bad") ? gj_get_s(x, "bad") : "?");
+        r.level = 1;
+        r.severity = 0;
+        r.label = lbl;
+        r.value = val;
+        r.note = gj_get_s(x, "note") ? gj_get_s(x, "note") : "";
+        DoMethod(G.crows, MUIM_List_InsertSingle, (IPTR)&r, MUIV_List_Insert_Bottom);
+    }
+    for (x = n ? n->first : NULL; x; x = x->next)
+    {
+        r.level = 0;
+        r.severity = 1;
+        r.label = "Note";
+        r.value = gj_sval(x) ? gj_sval(x) : "";
+        r.note = "";
+        DoMethod(G.crows, MUIM_List_InsertSingle, (IPTR)&r, MUIV_List_Insert_Bottom);
+    }
+    set(G.crows, MUIA_List_Quiet, FALSE);
+    snprintf(st, sizeof(st), "Good: report of %s.  Bad: the snapshot shown (%s).  %lu difference%s.",
+             gj_sval(gj_path(G.cmp, "good.time")) ? gj_sval(gj_path(G.cmp, "good.time")) : "?",
+             gj_sval(gj_path(G.cmp, "bad.time")) ? gj_sval(gj_path(G.cmp, "bad.time")) : "?",
+             ch ? (unsigned long)ch->count : 0ul, (ch && ch->count == 1) ? "" : "s");
+    set(G.cstatus, MUIA_Text_Contents, (IPTR)st);
+    set(G.cwin, MUIA_Window_Open, TRUE);
+}
+
+static void do_compare(void)
+{
+    char path[300], err[300];
+    gj *good;
+    if (!ask_file(G.win, "Compare with a good report (.json)", 0, "", path, sizeof(path)))
+        return;
+    if (!(good = gi_load_report(path, err, sizeof(err))))
+    {
+        set_status("Not compared: %s", err);
+        return;
+    }
+    gi_analyse(good);
+    gj_free(G.cmp);
+    G.cmp = gi_compare(good, G.snap);
+    gj_free(good);
+    if (G.cmp)
+        compare_show();
+}
+
+static void compare_copy(void)
+{
+    size_t len;
+    char *text = G.cmp ? gi_compare_text(G.cmp, &len) : NULL;
+    if (text && to_clipboard(text, len))
+        set(G.cstatus, MUIA_Text_Contents, (IPTR)"Copied the comparison to the clipboard.");
+    free(text);
+}
+
+static void compare_save(void)
+{
+    char path[300], err[240];
+    size_t len;
+    char *text;
+    if (!G.cmp || !ask_file(G.cwin, "Save the comparison (.txt or .json)", 1, "gpuinfo-comparison.txt", path,
+                            sizeof(path)))
+        return;
+    text = ends_with(path, ".json") ? gj_to_string(G.cmp, 2, &len) : gi_compare_text(G.cmp, &len);
+    if (text && gi_save_file(path, text, len, err, sizeof(err)))
+        set(G.cstatus, MUIA_Text_Contents, (IPTR)"Comparison saved.");
+    else
+        set(G.cstatus, MUIA_Text_Contents, (IPTR)"The comparison could not be saved.");
+    free(text);
+}
+
+/*** Building the window *****************************************************/
+
+static Object *button(const char *label, const char *help)
+{
+    Object *b = MUI_MakeObject(MUIO_Button, (IPTR)label);
+    if (b)
+    {
+        set(b, MUIA_CycleChain, 1);
+        set(b, MUIA_ShortHelp, (IPTR)help);
+    }
+    return b;
+}
+
+static Object *rowlist(Object **list)
+{
+    return ListviewObject,
+        MUIA_CycleChain, 1,
+        MUIA_Listview_List, (IPTR)(*list = ListObject,
+            InputListFrame,
+            MUIA_List_Format, (IPTR)"MIW=15 MAW=35 BAR,MIW=25 MAW=60 BAR,MIW=5 MAW=40",
+            MUIA_List_Title, TRUE,
+            MUIA_List_ConstructHook, (IPTR)&constructHook,
+            MUIA_List_DestructHook, (IPTR)&destructHook,
+            MUIA_List_DisplayHook, (IPTR)&displayHook,
+        End),
+    End;
+}
+
+static struct NewMenu menu[] =
+{
+    { NM_TITLE, (STRPTR)"Project", NULL, 0, 0, NULL },
+    { NM_ITEM, (STRPTR)"Open report...", (STRPTR)"O", 0, 0, (APTR)ID_OPEN },
+    { NM_ITEM, (STRPTR)"Save report...", (STRPTR)"S", 0, 0, (APTR)ID_SAVE },
+    { NM_ITEM, (STRPTR)"Compare with a good report...", (STRPTR)"D", 0, 0, (APTR)ID_COMPARE },
+    { NM_ITEM, NM_BARLABEL, NULL, 0, 0, NULL },
+    { NM_ITEM, (STRPTR)"About GPUInfo...", (STRPTR)"?", 0, 0, (APTR)ID_ABOUT },
+    { NM_ITEM, (STRPTR)"Quit", (STRPTR)"Q", 0, 0, (APTR)ID_QUIT },
+    { NM_TITLE, (STRPTR)"Report", NULL, 0, 0, NULL },
+    { NM_ITEM, (STRPTR)"Collect again", (STRPTR)"R", 0, 0, (APTR)ID_COLLECT },
+    { NM_ITEM, (STRPTR)"Incident notes...", (STRPTR)"N", 0, 0, (APTR)ID_NOTES },
+    { NM_ITEM, (STRPTR)"Render test...", (STRPTR)"T", 0, 0, (APTR)ID_PROBE },
+    { NM_ITEM, NM_BARLABEL, NULL, 0, 0, NULL },
+    { NM_ITEM, (STRPTR)"Copy section", (STRPTR)"C", 0, 0, (APTR)ID_COPY },
+    { NM_ITEM, (STRPTR)"Copy whole report", NULL, 0, 0, (APTR)ID_COPYALL },
+    { NM_END, NULL, NULL, 0, 0, NULL }
+};
+
+static int build(void)
+{
+    Object *bOk, *bCancel, *cCopy, *cSave, *cClose, *strip;
+
+    constructHook.h_Entry = (HOOKFUNC)(APTR)rowConstruct;
+    destructHook.h_Entry = (HOOKFUNC)(APTR)rowDestruct;
+    displayHook.h_Entry = (HOOKFUNC)(APTR)rowDisplay;
+    strip = MUI_MakeObject(MUIO_MenustripNM, (IPTR)menu, 0);
+
+    G.app = ApplicationObject,
+        MUIA_Application_Title, (IPTR)"GPUInfo",
+        MUIA_Application_Version, (IPTR)version_tag,
+        MUIA_Application_Copyright, (IPTR)"2026 Tomasz Staniak, MIT licence",
+        MUIA_Application_Author, (IPTR)"Tomasz Staniak",
+        MUIA_Application_Description, (IPTR)"Graphics diagnostic reports",
+        MUIA_Application_Base, (IPTR)"GPUINFO",
+        MUIA_Application_Menustrip, (IPTR)strip,
+
+        SubWindow, (IPTR)(G.win = WindowObject,
+            MUIA_Window_Title, (IPTR)"GPUInfo",
+            MUIA_Window_ID, MAKE_ID('G', 'P', 'U', 'I'),
+            MUIA_Window_Width, MUIV_Window_Width_Visible(85),
+            MUIA_Window_Height, MUIV_Window_Height_Visible(75),
+            WindowContents, VGroup,
+                Child, (IPTR)(G.status = TextObject,
+                    TextFrame,
+                    MUIA_Background, MUII_TextBack,
+                    MUIA_Text_Contents, (IPTR)"Collecting...",
+                End),
+                Child, HGroup,
+                    Child, ListviewObject,
+                        MUIA_HorizWeight, 22,
+                        MUIA_CycleChain, 1,
+                        MUIA_Listview_List, (IPTR)(G.sections = ListObject,
+                            InputListFrame,
+                            MUIA_List_AdjustWidth, TRUE,
+                            MUIA_List_ConstructHook, MUIV_List_ConstructHook_String,
+                            MUIA_List_DestructHook, MUIV_List_DestructHook_String,
+                        End),
+                    End,
+                    Child, BalanceObject, End,
+                    Child, VGroup,
+                        MUIA_HorizWeight, 78,
+                        Child, (IPTR)rowlist(&G.rows),
+                        Child, (IPTR)(G.detail = TextObject,
+                            TextFrame,
+                            MUIA_Background, MUII_TextBack,
+                            MUIA_Text_SetMin, FALSE,
+                            MUIA_Text_Contents, (IPTR)"Select a row to see it in full.",
+                        End),
+                    End,
+                End,
+                Child, HGroup,
+                    Child, (IPTR)(G.btnCollect = button("_Collect again", "Take a new passive snapshot (no OpenGL)")),
+                    Child, (IPTR)(G.btnNotes = button("_Notes...", "Program, symptom and steps for the report")),
+                    Child, (IPTR)(G.btnProbe = button("_Render test...", "Run the optional OpenGL test after saving the passive report")),
+                    Child, (IPTR)(G.btnCopy = button("Co_py", "Copy the section shown to the clipboard")),
+                    Child, (IPTR)(G.btnSave = button("_Save...", "Save as text and JSON")),
+                End,
+            End,
+        End),
+
+        SubWindow, (IPTR)(G.nwin = WindowObject,
+            MUIA_Window_Title, (IPTR)"GPUInfo: incident notes",
+            MUIA_Window_ID, MAKE_ID('G', 'P', 'U', 'N'),
+            WindowContents, VGroup,
+                Child, ColGroup(2),
+                    Child, Label2("Program"),
+                    Child, (IPTR)(G.nApp = StringObject, StringFrame, MUIA_FixWidthTxt, (IPTR)"MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+                        MUIA_String_MaxLen, sizeof(G.incident.application),
+                        MUIA_CycleChain, 1, End),
+                    Child, Label2("Program version"),
+                    Child, (IPTR)(G.nVer = StringObject, StringFrame, MUIA_String_MaxLen, sizeof(G.incident.app_version),
+                        MUIA_CycleChain, 1, End),
+                    Child, Label2("What is wrong"),
+                    Child, (IPTR)(G.nSym = StringObject, StringFrame, MUIA_String_MaxLen, sizeof(G.incident.symptom),
+                        MUIA_CycleChain, 1, End),
+                    Child, Label2("Steps to reproduce"),
+                    Child, (IPTR)(G.nSteps = StringObject, StringFrame, MUIA_String_MaxLen, sizeof(G.incident.steps),
+                        MUIA_CycleChain, 1, End),
+                    Child, Label1("Shown"),
+                    Child, (IPTR)(G.nPres = CycleObject, MUIA_Cycle_Entries, (IPTR)presentations, MUIA_CycleChain, 1, End),
+                End,
+                Child, HGroup,
+                    Child, (IPTR)(bOk = button("_Use", "Put these notes into the report")),
+                    Child, HSpace(0),
+                    Child, (IPTR)(bCancel = button("_Cancel", "Keep the notes as they were")),
+                End,
+            End,
+        End),
+
+        SubWindow, (IPTR)(G.cwin = WindowObject,
+            MUIA_Window_Title, (IPTR)"GPUInfo: comparison",
+            MUIA_Window_ID, MAKE_ID('G', 'P', 'U', 'C'),
+            MUIA_Window_Width, MUIV_Window_Width_Visible(55),
+            MUIA_Window_Height, MUIV_Window_Height_Visible(45),
+            WindowContents, VGroup,
+                Child, (IPTR)(G.cstatus = TextObject, TextFrame, MUIA_Background, MUII_TextBack, End),
+                Child, (IPTR)rowlist(&G.crows),
+                Child, HGroup,
+                    Child, (IPTR)(cCopy = button("Co_py", "Copy the comparison to the clipboard")),
+                    Child, (IPTR)(cSave = button("_Save...", "Save the comparison as text or JSON")),
+                    Child, HSpace(0),
+                    Child, (IPTR)(cClose = button("C_lose", "Close this window")),
+                End,
+            End,
+        End),
+    End;
+
+    if (!G.app)
+        return 0;
+
+    DoMethod(G.win, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (IPTR)G.app, 2, MUIM_Application_ReturnID,
+             MUIV_Application_ReturnID_Quit);
+    DoMethod(G.btnCollect, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_COLLECT);
+    DoMethod(G.btnNotes, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_NOTES);
+    DoMethod(G.btnProbe, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_PROBE);
+    DoMethod(G.btnCopy, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_COPY);
+    DoMethod(G.btnSave, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_SAVE);
+    DoMethod(G.sections, MUIM_Notify, MUIA_List_Active, MUIV_EveryTime, (IPTR)G.app, 2, MUIM_Application_ReturnID,
+             ID_SECTION);
+    DoMethod(G.rows, MUIM_Notify, MUIA_List_Active, MUIV_EveryTime, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_ROW);
+    DoMethod(G.nwin, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (IPTR)G.app, 2, MUIM_Application_ReturnID,
+             ID_NOTES_CANCEL);
+    DoMethod(bOk, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_NOTES_OK);
+    DoMethod(bCancel, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_NOTES_CANCEL);
+    DoMethod(G.cwin, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (IPTR)G.app, 2, MUIM_Application_ReturnID,
+             ID_CMP_CLOSE);
+    DoMethod(cCopy, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_CMP_COPY);
+    DoMethod(cSave, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_CMP_SAVE);
+    DoMethod(cClose, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_CMP_CLOSE);
+    set(G.win, MUIA_Window_DefaultObject, (IPTR)G.sections);
+    return 1;
+}
+
+int gi_gui_run(const char *entry, const char *open)
+{
+    ULONG sigs = 0, tsig = 0;
+    int running = 1, rc = RETURN_OK;
+    IPTR id;
+
+    memset(&G, 0, sizeof(G));
+    G.entry = entry;
+    G.cursec = GI_SEC_SUMMARY;
+    if (!(MUIMasterBase = OpenLibrary((CONST_STRPTR)MUIMASTER_NAME, 19)))
+    {
+        printf("GPUInfo: muimaster.library 19 is needed for the window; use GPUInfo from a Shell for text reports.\n");
+        return RETURN_FAIL;
+    }
+    AslBase = OpenLibrary((CONST_STRPTR)"asl.library", 37);
+    IFFParseBase = OpenLibrary((CONST_STRPTR)"iffparse.library", 37);
+    if ((G.tport = CreateMsgPort()))
+    {
+        if ((G.treq = (struct timerequest *)CreateIORequest(G.tport, sizeof(struct timerequest))))
+        {
+            if (OpenDevice((CONST_STRPTR)TIMERNAME, UNIT_VBLANK, (struct IORequest *)G.treq, 0))
+            {
+                DeleteIORequest((struct IORequest *)G.treq);
+                G.treq = NULL;
+            }
+        }
+        tsig = 1UL << G.tport->mp_SigBit;
+    }
+
+    if (!build())
+    {
+        rc = RETURN_FAIL;
+        goto out;
+    }
+    G.snap = gj_obj();
+    snprintf(G.snap_origin, sizeof(G.snap_origin), "No snapshot yet");
+    gi_analyse(G.snap);
+    set(G.win, MUIA_Window_Open, TRUE);
+
+    if (open)
+    {
+        char err[300];
+        gj *r = gi_load_report(open, err, sizeof(err));
+        if (r)
+        {
+            char origin[340];
+            gi_analyse(r);
+            snprintf(origin, sizeof(origin), "Opened %s", open);
+            replace_snapshot(r, origin);
+        }
+        else
+        {
+            set_status("Not opened: %s", err);
+            start_collect();
+        }
+    }
+    else
+        start_collect();
+
+    while (running)
+    {
+        id = DoMethod(G.app, MUIM_Application_NewInput, (IPTR)&sigs);
+        switch (id)
+        {
+        case MUIV_Application_ReturnID_Quit:
+        case ID_QUIT:
+            running = 0;
+            break;
+        case ID_COLLECT: start_collect(); break;
+        case ID_NOTES: notes_open(); break;
+        case ID_NOTES_OK: notes_apply(); break;
+        case ID_NOTES_CANCEL: set(G.nwin, MUIA_Window_Open, FALSE); break;
+        case ID_PROBE:
+            if (G.probing)
+                finish_probe(1);
+            else
+                start_probe();
+            break;
+        case ID_COPY: do_copy(0); break;
+        case ID_COPYALL: do_copy(1); break;
+        case ID_SAVE: do_save(); break;
+        case ID_OPEN: do_open(); break;
+        case ID_COMPARE: do_compare(); break;
+        case ID_CMP_COPY: compare_copy(); break;
+        case ID_CMP_SAVE: compare_save(); break;
+        case ID_CMP_CLOSE: set(G.cwin, MUIA_Window_Open, FALSE); break;
+        case ID_ABOUT:
+            MUI_Request(G.app, G.win, 0, (CONST_STRPTR)"About GPUInfo", (CONST_STRPTR)"_OK",
+                        (CONST_STRPTR)"GPUInfo " GI_VERSION " (" GI_TARGET ")\n\n"
+                        "Diagnostic reports for AROS graphics: adapters, drivers,\n"
+                        "screens, sensors, OpenGL and VirGL.\n\n"
+                        "MIT licence. Report format " GI_SCHEMA " version 1.", NULL);
+            break;
+        case ID_ROW:
+        {
+            struct lrow *r = NULL;
+            static char d[1200];
+            DoMethod(G.rows, MUIM_List_GetEntry, MUIV_List_GetEntry_Active, (IPTR)&r);
+            if (r)
+            {
+                snprintf(d, sizeof(d), "%s%s%s%s%s%s", r->label ? r->label : "", (r->label && *r->label) ? ": " : "",
+                         r->value ? r->value : "", (r->note && *r->note) ? "  [" : "", r->note ? r->note : "",
+                         (r->note && *r->note) ? "]" : "");
+                set(G.detail, MUIA_Text_Contents, (IPTR)d);
+            }
+            break;
+        }
+        case ID_SECTION:
+        {
+            IPTR act = 0;
+            get(G.sections, MUIA_List_Active, &act);
+            if ((LONG)act >= 0 && (int)act < G.nsec && G.secmap[act] != G.cursec)
+            {
+                G.cursec = G.secmap[act];
+                show_section();
+            }
+            break;
+        }
+        }
+        if (running && sigs)
+        {
+            sigs = Wait(sigs | tsig | SIGBREAKF_CTRL_C);
+            if (sigs & SIGBREAKF_CTRL_C)
+                running = 0;
+        }
+        if (running && tsig && G.tpending && CheckIO((struct IORequest *)G.treq))
+        {
+            WaitIO((struct IORequest *)G.treq);
+            G.tpending = 0;
+            poll_collect();
+            poll_probe();
+            if (G.collecting || G.probing)
+                arm_timer();
+        }
+    }
+
+    set(G.win, MUIA_Window_Open, FALSE);
+out:
+    if (G.probing && G.snap)
+        finish_probe(1);
+    if (G.tpending)
+    {
+        AbortIO((struct IORequest *)G.treq);
+        WaitIO((struct IORequest *)G.treq);
+    }
+    if (G.treq)
+    {
+        CloseDevice((struct IORequest *)G.treq);
+        DeleteIORequest((struct IORequest *)G.treq);
+    }
+    if (G.tport)
+        DeleteMsgPort(G.tport);
+    if (G.app)
+        MUI_DisposeObject(G.app);
+    gj_free(G.snap);
+    gj_free(G.cmp);
+    if (IFFParseBase)
+        CloseLibrary(IFFParseBase);
+    if (AslBase)
+        CloseLibrary(AslBase);
+    CloseLibrary(MUIMasterBase);
+    return rc;
+}

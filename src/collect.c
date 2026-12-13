@@ -1,0 +1,342 @@
+/*
+ * GPUInfo: the passive collection.
+ *
+ * Reads only: no OpenGL, no mode change, no writes to hardware, telemetry
+ * or the environment. Every step is timed and recorded in "collection",
+ * and a step that finds nothing says why instead of leaving a gap.
+ */
+#include "platform.h"
+#include "collect.h"
+#include "gpuinfo.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+extern struct ExecBase *SysBase;
+
+long gi_now_ms(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (long)(tv.tv_sec * 1000L + tv.tv_usec / 1000L);
+}
+
+ULONG gi_resident_version(const char *name, UWORD *revision)
+{
+    struct Node *n;
+    ULONG version = 0;
+
+    if (revision)
+        *revision = 0;
+    Forbid();
+    n = FindName(&SysBase->LibList, (CONST_STRPTR)name);
+    if (n)
+    {
+        version = ((struct Library *)n)->lib_Version;
+        if (revision)
+            *revision = ((struct Library *)n)->lib_Revision;
+    }
+    Permit();
+    return version;
+}
+
+void gi_log_step(struct gi_coll *c, const char *step, const char *status, long ms, const char *note)
+{
+    gj *e = gj_push(c->log, gj_obj());
+    gj_set_str(e, "step", step);
+    gj_set_str(e, "status", status);
+    gj_set_int(e, "ms", ms);
+    if (note && *note)
+        gj_set_str(e, "note", note);
+}
+
+/* A measurement: value with unit, source and status */
+gj *gi_meas_int(long long value, const char *unit, const char *source)
+{
+    gj *m = gj_obj();
+    gj_set_int(m, "value", value);
+    if (unit)
+        gj_set_str(m, "unit", unit);
+    gj_set_str(m, "status", "ok");
+    if (source)
+        gj_set_str(m, "source", source);
+    return m;
+}
+
+gj *gi_meas_none(const char *status, const char *reason, const char *source)
+{
+    gj *m = gj_obj();
+    gj_set(m, "value", gj_null());
+    gj_set_str(m, "status", status);
+    if (reason)
+        gj_set_str(m, "reason", reason);
+    if (source)
+        gj_set_str(m, "source", source);
+    return m;
+}
+
+/* Copies a system string, bounded and with control characters replaced */
+void gi_copy_str(char *dst, size_t len, const char *src)
+{
+    size_t i = 0;
+    if (!len)
+        return;
+    if (src)
+    {
+        for (; src[i] && i + 1 < len; i++)
+        {
+            unsigned char ch = (unsigned char)src[i];
+            dst[i] = (ch < 0x20 || ch == 0x7f) ? ' ' : (char)ch;
+        }
+    }
+    dst[i] = 0;
+}
+
+gj *gi_safe_str(const char *src, size_t max)
+{
+    char buf[256];
+    if (!src)
+        return gj_null();
+    if (max > sizeof(buf))
+        max = sizeof(buf);
+    gi_copy_str(buf, max, src);
+    return gj_str(buf);
+}
+
+/*** System ****************************************************************/
+
+static void collect_system(struct gi_coll *c)
+{
+    gj *sys = gj_set_obj(c->report, "system");
+    gj *mem;
+    struct Library *ver;
+    UWORD rev;
+    ULONG v;
+
+    gj_set_str(sys, "arch", "x86_64");
+    gj_set_str(sys, "abi", GI_ABI);
+    gj_set(sys, "exec", gj_strf("%u.%u", (unsigned)SysBase->LibNode.lib_Version,
+                                (unsigned)SysBase->LibNode.lib_Revision));
+    if (SysBase->LibNode.lib_IdString)
+        gj_set(sys, "exec_id", gi_safe_str((const char *)SysBase->LibNode.lib_IdString, 96));
+    if ((ver = OpenLibrary((CONST_STRPTR)"version.library", 0)))
+    {
+        gj_set(sys, "version_library", gj_strf("%u.%u", (unsigned)ver->lib_Version, (unsigned)ver->lib_Revision));
+        CloseLibrary(ver);
+    }
+    else
+        gj_set(sys, "version_library", gj_null());
+    v = gi_resident_version("graphics.library", &rev);
+    gj_set(sys, "graphics_library", v ? gj_strf("%u.%u", (unsigned)v, (unsigned)rev) : gj_null());
+    v = gi_resident_version("intuition.library", &rev);
+    gj_set(sys, "intuition_library", v ? gj_strf("%u.%u", (unsigned)v, (unsigned)rev) : gj_null());
+    v = gi_resident_version("hiddclass.hidd", &rev);
+    gj_set(sys, "hiddclass", v ? gj_strf("%u.%u", (unsigned)v, (unsigned)rev) : gj_null());
+
+    mem = gj_set_obj(sys, "memory");
+    gj_set(mem, "free", gi_meas_int((long long)AvailMem(MEMF_ANY), "bytes", "exec AvailMem"));
+    gj_set(mem, "largest_block", gi_meas_int((long long)AvailMem(MEMF_ANY | MEMF_LARGEST), "bytes", "exec AvailMem"));
+    gj_set(mem, "total", gi_meas_int((long long)AvailMem(MEMF_ANY | MEMF_TOTAL), "bytes", "exec AvailMem"));
+}
+
+/*** Environment ***********************************************************/
+
+/* Variables that decide which renderer or driver a program gets */
+static const char *const envNames[] =
+{
+    "SYS/GL", "SYS/GL.default", "SYS/Gallium.default", "SYS/Gallium.vulkan",
+    "MESA3DGL_NOSCANOUT", "MESA3DGL_SCANOUT_BUFFERS",
+    "GALLIUM_DRIVER", "LIBGL_ALWAYS_SOFTWARE", "MESA_GL_VERSION_OVERRIDE",
+    "VK_DRIVER", "VK_PRESENT", "VK_DEBUG",
+    "VirGL-Status", "VirGL-Released", "VirGL-Timeout",
+    NULL
+};
+
+/* ENVARC: holds what is saved for the next boot; read it as a file, small */
+int gi_read_small_file(const char *path, char *buf, size_t len)
+{
+    BPTR fh;
+    LONG n;
+    if (!len)
+        return 0;
+    buf[0] = 0;
+    if (!(fh = Open((CONST_STRPTR)path, MODE_OLDFILE)))
+        return 0;
+    n = Read(fh, buf, (LONG)(len - 1));
+    Close(fh);
+    if (n < 0)
+        return 0;
+    buf[n] = 0;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+        buf[--n] = 0;
+    return 1;
+}
+
+static void collect_environment(struct gi_coll *c)
+{
+    gj *arr = gj_set_arr(c->report, "environment");
+    int i;
+
+    for (i = 0; envNames[i]; i++)
+    {
+        char val[256], arc[256], path[96];
+        LONG n = GetVar((CONST_STRPTR)envNames[i], (STRPTR)val, sizeof(val), GVF_GLOBAL_ONLY);
+        int inEnv = n >= 0;
+        int inArc;
+        gj *e;
+
+        snprintf(path, sizeof(path), "ENVARC:%s", envNames[i]);
+        inArc = gi_read_small_file(path, arc, sizeof(arc));
+        if (!inEnv && !inArc)
+            continue;
+        e = gj_push(arr, gj_obj());
+        gj_set_str(e, "name", envNames[i]);
+        gj_set(e, "env", inEnv ? gi_safe_str(val, sizeof(val)) : gj_null());
+        gj_set(e, "envarc", inArc ? gi_safe_str(arc, sizeof(arc)) : gj_null());
+    }
+}
+
+/*** VirGL: what the last OpenGL program left in ENV: ***********************/
+
+static void collect_virgl_env(struct gi_coll *c)
+{
+    gj *vg = gj_set_obj(c->report, "virgl");
+    gj *env = gj_set_obj(vg, "env");
+    static const char *const names[] = { "VirGL-Status", "VirGL-Released", "VirGL-Timeout", NULL };
+    int i, any = 0;
+
+    for (i = 0; names[i]; i++)
+    {
+        char val[256];
+        gj *e;
+        LONG n = GetVar((CONST_STRPTR)names[i], (STRPTR)val, sizeof(val), GVF_GLOBAL_ONLY);
+        e = gj_set_obj(env, names[i]);
+        if (n >= 0)
+        {
+            gj_set(e, "value", gi_safe_str(val, sizeof(val)));
+            gj_set_str(e, "status", "ok");
+            any = 1;
+        }
+        else
+        {
+            gj_set(e, "value", gj_null());
+            gj_set_str(e, "status", "unavailable");
+        }
+    }
+    gj_set_str(vg, "env_scope", "written by the VirGL driver for the last OpenGL program that "
+               "started or ended; its age and program are not recorded");
+    gj_set_bool(vg, "env_present", any);
+    /* "provider" is added by the HW tree walk when virgl.hidd exposes counters */
+}
+
+/*** The steps *************************************************************/
+
+struct step
+{
+    const char *name;
+    void (*fn)(struct gi_coll *c);
+};
+
+static void step_system(struct gi_coll *c) { collect_system(c); }
+static void step_env(struct gi_coll *c) { collect_environment(c); }
+static void step_virgl(struct gi_coll *c) { collect_virgl_env(c); }
+
+static const struct step steps[] =
+{
+    { "system",      step_system },
+    { "environment", step_env },
+    { "virgl",       step_virgl },
+    { "pci",         gi_collect_pci },
+    { "hardware",    gi_collect_hw },
+    { "screens",     gi_collect_screens },
+    { "components",  gi_collect_components },
+    { NULL, NULL }
+};
+
+void gi_set_incident(gj *report, const struct gi_incident *inc)
+{
+    gj *old = gj_get(report, "incident"), *n, *prev;
+    /* detach an existing one */
+    if (old)
+    {
+        for (prev = NULL, n = report->first; n; prev = n, n = n->next)
+        {
+            if (n == old)
+            {
+                if (prev)
+                    prev->next = n->next;
+                else
+                    report->first = n->next;
+                if (report->last == n)
+                    report->last = prev;
+                report->count--;
+                n->next = NULL;
+                gj_free(n);
+                break;
+            }
+        }
+    }
+    n = gj_set_obj(report, "incident");
+#define NOTE(key, field) gj_set(n, key, (inc && inc->field[0]) ? gj_str(inc->field) : gj_null())
+    NOTE("application", application);
+    NOTE("application_version", app_version);
+    NOTE("symptom", symptom);
+    NOTE("steps", steps);
+    NOTE("presentation", presentation);
+#undef NOTE
+}
+
+gj *gi_collect(const struct gi_options *opts, gi_progress_fn progress, void *ud)
+{
+    struct gi_coll c;
+    gj *tool, *cap;
+    long start = gi_now_ms();
+    time_t t = time(NULL);
+    struct tm *tm = localtime(&t);
+    char when[32];
+    int i;
+
+    memset(&c, 0, sizeof(c));
+    if (!(c.report = gj_obj()))
+        return NULL;
+    c.opts = opts;
+    gj_set_str(c.report, "schema", GI_SCHEMA);
+    gj_set_int(c.report, "schema_version", GI_SCHEMA_VERSION);
+    tool = gj_set_obj(c.report, "tool");
+    gj_set_str(tool, "name", GI_NAME);
+    gj_set_str(tool, "version", GI_VERSION);
+    gj_set_str(tool, "target", GI_TARGET);
+    cap = gj_set_obj(c.report, "capture");
+    if (tm && strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", tm))
+        gj_set_str(cap, "time", when);
+    else
+        gj_set(cap, "time", gj_null());
+    gj_set_str(cap, "time_source", "local system clock, time zone not recorded");
+    gj_set_str(cap, "entry", (opts && opts->entry) ? opts->entry : "shell");
+    gj_set_str(cap, "mode", "passive");
+    gi_set_incident(c.report, opts ? &opts->incident : NULL);
+    c.log = gj_arr();
+
+    c.hidd_version = gi_resident_version("hiddclass.hidd", &c.hidd_revision);
+    c.relations = c.hidd_version > 1 || (c.hidd_version == 1 && c.hidd_revision >= 3);
+
+    for (i = 0; steps[i].name; i++)
+    {
+        long t0 = gi_now_ms();
+        c.step_note[0] = 0;
+        c.step_status = "ok";
+        if (progress)
+            progress(ud, steps[i].name);
+        steps[i].fn(&c);
+        gi_log_step(&c, steps[i].name, c.step_status, gi_now_ms() - t0, c.step_note);
+    }
+
+    gj_set_int(cap, "duration_ms", gi_now_ms() - start);
+    gj_set_bool(cap, "relations_supported", c.relations);
+    gj_set(c.report, "collection", c.log);
+    gi_analyse(c.report);
+    return c.report;
+}

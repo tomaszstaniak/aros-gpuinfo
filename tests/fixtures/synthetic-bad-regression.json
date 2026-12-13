@@ -1,0 +1,368 @@
+{
+  "schema": "gpuinfo-report",
+  "schema_version": 1,
+  "fixture": {
+    "synthetic": true,
+    "basis": "synthetic regression of synthetic-gm204: fallback, 16-bit screen, newer gl.library, presentation failure"
+  },
+  "tool": {
+    "name": "GPUInfo",
+    "version": "0.1.0",
+    "target": "x86_64-abiv1"
+  },
+  "capture": {
+    "time": "2026-12-13 12:00:00",
+    "time_source": "fixture",
+    "entry": "shell",
+    "mode": "passive",
+    "duration_ms": 40,
+    "relations_supported": true
+  },
+  "incident": {
+    "application": "LibreSprite",
+    "application_version": "aros5",
+    "symptom": "black canvas after resize",
+    "steps": "open, resize window",
+    "presentation": "window"
+  },
+  "system": {
+    "arch": "x86_64",
+    "abi": "v1",
+    "exec": "51.19",
+    "graphics_library": "45.4",
+    "hiddclass": "1.3",
+    "memory": {
+      "free": {
+        "value": 3000000000,
+        "unit": "bytes",
+        "status": "ok"
+      }
+    }
+  },
+  "pci": {
+    "status": "ok",
+    "device_count": 12,
+    "names_source": "fixture",
+    "display_controllers": [
+      {
+        "address": "01:00.0",
+        "bus": 1,
+        "device": 0,
+        "function": 0,
+        "vendor_id": "0x10de",
+        "product_id": "0x13c0",
+        "subsystem_vendor_id": "0x10de",
+        "subsystem_id": "0x1131",
+        "revision": "0xa1",
+        "class_code": "0x030000",
+        "vendor_name": "NVIDIA Corporation",
+        "product_name": "GM204 [GeForce GTX 980]",
+        "owner": "nvgfx.hidd",
+        "device_path": "pci/0000:01:00.0",
+        "pci_express": true,
+        "bars": [
+          {
+            "index": 0,
+            "size": 16777216,
+            "kind": "memory",
+            "prefetchable": false
+          },
+          {
+            "index": 1,
+            "size": 268435456,
+            "kind": "memory",
+            "prefetchable": true
+          }
+        ],
+        "drivers": [
+          "nvgfx.hidd (driver:0)"
+        ]
+      }
+    ]
+  },
+  "drivers": [
+    {
+      "id": "driver:0",
+      "name": "nvgfx.hidd",
+      "hardware_name": "GM204",
+      "class": "hidd.gfx.nvgfx",
+      "windowed": false,
+      "device_path": "pci/0000:01:00.0",
+      "pci": [
+        "01:00.0"
+      ],
+      "pci_link": "relation",
+      "memory": {
+        "total": {
+          "value": 4294967296,
+          "unit": "bytes",
+          "status": "ok"
+        },
+        "free": {
+          "value": 4000000000,
+          "unit": "bytes",
+          "status": "ok"
+        }
+      },
+      "displays": [
+        {
+          "name": "DP-1",
+          "connector": "DisplayPort",
+          "connector_type": 10,
+          "connector_id": 1,
+          "composition_capabilities": "0x0000000f",
+          "composition_state": "0x00000001",
+          "planes": 2
+        }
+      ],
+      "exposes": [
+        "sensor:0",
+        "sensor:1",
+        "sensor:2"
+      ],
+      "screens": [
+        "Workbench"
+      ]
+    }
+  ],
+  "screens": [
+    {
+      "public_name": "Workbench",
+      "title": "Workbench Screen",
+      "default": true,
+      "frontmost": true,
+      "width": 2560,
+      "height": 1440,
+      "depth": 16,
+      "mode_id": "0x50031000",
+      "mode_name": "NV:2560x1440@60",
+      "pixel_format": "RGB16PC",
+      "bytes_per_pixel": 2,
+      "bytes_per_row": 5120,
+      "driver": "driver:0",
+      "driver_name": "nvgfx.hidd",
+      "display": "DP-1"
+    }
+  ],
+  "sensors": {
+    "status": "ok",
+    "association_method": "relations declared by the providers (hiddclass 1.3+)",
+    "object_count": 3,
+    "objects": [
+      {
+        "id": "sensor:0",
+        "name": "nvgfx.hidd",
+        "hardware_name": "GPU Thermal Zone",
+        "class": "hidd.telemetry.thermal",
+        "monitors": [
+          {
+            "kind": "pci",
+            "pci": "01:00.0"
+          }
+        ],
+        "association": "relation",
+        "exposed_by": [
+          "driver:0"
+        ],
+        "entry_count": 3,
+        "entries": [
+          {
+            "index": 0,
+            "id": "Temperature",
+            "kind": "reading",
+            "unit": "millicelsius",
+            "unit_code": 9,
+            "value": 43000,
+            "min": 0,
+            "max": 0,
+            "access": "read-only",
+            "status": "ok"
+          },
+          {
+            "index": 1,
+            "id": "Passive",
+            "kind": "threshold",
+            "unit": "millicelsius",
+            "unit_code": 9,
+            "value": 95000,
+            "min": 0,
+            "max": 0,
+            "access": "read-only",
+            "status": "ok"
+          },
+          {
+            "index": 2,
+            "status": "unavailable",
+            "reason": "the provider did not answer for this entry"
+          }
+        ]
+      },
+      {
+        "id": "sensor:1",
+        "name": "nvgfx.hidd",
+        "hardware_name": "GPU Fan",
+        "class": "hidd.telemetry.fan",
+        "monitors": [
+          {
+            "kind": "pci",
+            "pci": "01:00.0"
+          }
+        ],
+        "association": "relation",
+        "exposed_by": [
+          "driver:0"
+        ],
+        "entry_count": 2,
+        "entries": [
+          {
+            "index": 0,
+            "id": "Speed",
+            "kind": "reading",
+            "unit": "rpm",
+            "unit_code": 4,
+            "value": 536,
+            "min": 0,
+            "max": 0,
+            "access": "read-only",
+            "status": "ok"
+          },
+          {
+            "index": 1,
+            "id": "Duty",
+            "kind": "reading",
+            "unit": "percent",
+            "unit_code": 3,
+            "value": 100,
+            "min": 0,
+            "max": 100,
+            "access": "read-only",
+            "status": "ok"
+          }
+        ]
+      },
+      {
+        "id": "sensor:2",
+        "name": "nvgfx.hidd",
+        "hardware_name": "GPU Supply",
+        "class": "hidd.telemetry",
+        "monitors": [
+          {
+            "kind": "pci",
+            "pci": "01:00.0"
+          }
+        ],
+        "association": "relation",
+        "exposed_by": [
+          "driver:0"
+        ],
+        "entry_count": 2,
+        "entries": [
+          {
+            "index": 0,
+            "id": "Core Voltage",
+            "kind": "reading",
+            "unit": "millivolts",
+            "unit_code": 10,
+            "value": 900,
+            "min": 0,
+            "max": 0,
+            "access": "read-only",
+            "status": "ok"
+          },
+          {
+            "index": 1,
+            "id": "Board Power",
+            "kind": "reading",
+            "unit": "milliwatts",
+            "unit_code": 12,
+            "value": 32539,
+            "min": 0,
+            "max": 195,
+            "access": "read-only",
+            "status": "ok"
+          }
+        ]
+      },
+      {
+        "id": "sensor:3",
+        "name": "acpithermal.hidd",
+        "hardware_name": "ACPI Thermal Zone",
+        "class": "hidd.telemetry.thermal",
+        "monitors": [],
+        "association": "none",
+        "exposed_by": [],
+        "entry_count": 1,
+        "entries": [
+          {
+            "index": 0,
+            "id": "Temperature",
+            "kind": "reading",
+            "unit": "millicelsius",
+            "unit_code": 9,
+            "value": 38000,
+            "min": 0,
+            "max": 0,
+            "access": "read-only",
+            "status": "ok"
+          }
+        ]
+      }
+    ]
+  },
+  "virgl": {
+    "env": {
+      "VirGL-Status": {
+        "value": "softpipe: card has no 3D",
+        "status": "ok"
+      }
+    },
+    "env_present": true
+  },
+  "components": {
+    "loaded": [
+      {
+        "name": "gl.library",
+        "version": "20.4"
+      }
+    ],
+    "files": [
+      {
+        "path": "LIBS:gl.library",
+        "size": 40000,
+        "version": "gl.library 20.4 (01.12.2026)"
+      }
+    ]
+  },
+  "environment": [
+    {
+      "name": "SYS/GL",
+      "env": "mesa3dgl26-2.library",
+      "envarc": "mesa3dgl26-2.library"
+    }
+  ],
+  "collection": [
+    {
+      "step": "fixture",
+      "status": "ok",
+      "ms": 0
+    }
+  ],
+  "probe": {
+    "status": "fail",
+    "first_failure": "presentation: window shows blue where GL read back red",
+    "renderer": "virgl",
+    "tests": [
+      {
+        "name": "solid-red",
+        "stage": "readback",
+        "result": "pass"
+      },
+      {
+        "name": "solid-red",
+        "stage": "presentation",
+        "result": "fail",
+        "detail": "window (0,0,255) expected (255,0,0)"
+      }
+    ]
+  }
+}

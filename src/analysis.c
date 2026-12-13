@@ -1,0 +1,496 @@
+/*
+ * GPUInfo: the summary and the warnings of a report.
+ *
+ * Works on the report tree alone, so a loaded report is analysed the same
+ * way as a fresh one. Raw values are never changed: a warning says what
+ * looks inconsistent and leaves the numbers as the provider gave them.
+ */
+#include "gpuinfo.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/*** Units ******************************************************************/
+
+/* telemetry.hidd unit codes (hidd/telemetry.h, vHW_TelemetryUnit_*) */
+static const struct
+{
+    const char *name, *symbol;
+    int milli;
+} units[] =
+{
+    { "unknown", "", 0 },
+    { "boolean", "", 0 },
+    { "raw", "", 0 },
+    { "percent", "%", 0 },
+    { "rpm", "RPM", 0 },
+    { "celsius", "C", 0 },
+    { "volts", "V", 0 },
+    { "amps", "A", 0 },
+    { "watts", "W", 0 },
+    { "millicelsius", "C", 1 },
+    { "millivolts", "V", 1 },
+    { "milliamps", "A", 1 },
+    { "milliwatts", "W", 1 },
+};
+#define NUNITS ((long long)(sizeof(units) / sizeof(units[0])))
+
+const char *gi_unit_name(long long code)
+{
+    return (code >= 0 && code < NUNITS) ? units[code].name : "unknown";
+}
+
+const char *gi_unit_symbol(long long code)
+{
+    return (code >= 0 && code < NUNITS) ? units[code].symbol : "";
+}
+
+int gi_unit_is_milli(long long code)
+{
+    return (code >= 0 && code < NUNITS) ? units[code].milli : 0;
+}
+
+static long long unit_code_of(const gj *e)
+{
+    long long code = 0;
+    if (gj_get_i(e, "unit_code", &code))
+        return code;
+    return 0;
+}
+
+void gi_format_unit_value(char *buf, size_t len, long long value, long long code)
+{
+    const char *sym = gi_unit_symbol(code);
+    if (code == 1)
+        snprintf(buf, len, "%s", value ? "yes" : "no");
+    else if (gi_unit_is_milli(code))
+    {
+        long long a = value < 0 ? -value : value;
+        long long whole = a / 1000, frac = a % 1000;
+        char f[8];
+        int n;
+        snprintf(f, sizeof(f), "%03lld", frac);
+        for (n = 3; n > 0 && f[n - 1] == '0'; n--)
+            f[n - 1] = 0;
+        snprintf(buf, len, "%s%lld%s%s %s", value < 0 ? "-" : "", whole, f[0] ? "." : "", f, sym);
+    }
+    else if (*sym)
+        snprintf(buf, len, "%lld %s", value, sym);
+    else
+        snprintf(buf, len, "%lld", value);
+}
+
+void gi_format_bytes(char *buf, size_t len, long long bytes)
+{
+    if (bytes < 0)
+        snprintf(buf, len, "%lld bytes", bytes);
+    else if (bytes >= 1024LL * 1024 * 1024 && bytes % (1024LL * 1024 * 1024) == 0)
+        snprintf(buf, len, "%lld GiB", bytes / (1024LL * 1024 * 1024));
+    else if (bytes >= 1024LL * 1024 && bytes % (1024LL * 1024) == 0)
+        snprintf(buf, len, "%lld MiB", bytes / (1024LL * 1024));
+    else if (bytes >= 1024LL * 1024)
+        snprintf(buf, len, "%lld.%lld MiB", bytes / (1024LL * 1024), (bytes % (1024LL * 1024)) * 10 / (1024LL * 1024));
+    else if (bytes >= 1024)
+        snprintf(buf, len, "%lld KiB", bytes / 1024);
+    else
+        snprintf(buf, len, "%lld bytes", bytes);
+}
+
+/*** Helpers ****************************************************************/
+
+static void drop_member(gj *obj, const char *key)
+{
+    gj *n, *prev = NULL;
+    for (n = obj ? obj->first : NULL; n; prev = n, n = n->next)
+    {
+        if (n->key && !strcmp(n->key, key))
+        {
+            if (prev)
+                prev->next = n->next;
+            else
+                obj->first = n->next;
+            if (obj->last == n)
+                obj->last = prev;
+            obj->count--;
+            n->next = NULL;
+            gj_free(n);
+            return;
+        }
+    }
+}
+
+static void warn(gj *list, const char *code, const char *sev, const char *subject, const char *fmt, ...)
+    __attribute__((format(printf, 5, 6)));
+
+static void warn(gj *list, const char *code, const char *sev, const char *subject, const char *fmt, ...)
+{
+    char msg[512];
+    va_list ap;
+    gj *w = gj_push(list, gj_obj());
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    gj_set_str(w, "code", code);
+    gj_set_str(w, "severity", sev);
+    gj_set_str(w, "message", msg);
+    gj_set(w, "subject", subject ? gj_str(subject) : gj_null());
+}
+
+static const char *nz(const char *s, const char *fallback)
+{
+    return (s && *s) ? s : fallback;
+}
+
+/* "name 20.3 (date)" or "20.3" -> major, minor */
+static int parse_version(const char *s, long *maj, long *min)
+{
+    const char *p;
+    if (!s)
+        return 0;
+    for (p = s; *p; p++)
+    {
+        if (*p >= '0' && *p <= '9' && (p == s || p[-1] == ' '))
+        {
+            char *end;
+            *maj = strtol(p, &end, 10);
+            if (*end == '.')
+            {
+                *min = strtol(end + 1, NULL, 10);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static const char *basename_of(const char *path)
+{
+    const char *b = path, *p;
+    for (p = path; p && *p; p++)
+        if (*p == '/' || *p == ':')
+            b = p + 1;
+    return b;
+}
+
+/*** The checks *************************************************************/
+
+static void check_pci(const gj *r, gj *w)
+{
+    const gj *pci = gj_get(r, "pci"), *list, *d;
+    const char *st = gj_get_s(pci, "status");
+    int n = 0;
+    if (!pci)
+        return;
+    if (st && strcmp(st, "ok"))
+    {
+        warn(w, "PCI_UNAVAILABLE", "info", NULL, "PCI devices could not be listed: %s.",
+             nz(gj_get_s(pci, "reason"), "no reason given"));
+        return;
+    }
+    list = gj_get(pci, "display_controllers");
+    for (d = list ? list->first : NULL; d; d = d->next)
+    {
+        const gj *drv = gj_get(d, "drivers");
+        n++;
+        if ((!drv || !drv->count) && !gj_get_s(d, "owner"))
+            warn(w, "ADAPTER_UNCLAIMED", "info", gj_get_s(d, "address"),
+                 "No driver claims the display controller at %s (%s %s). The screen may come from a generic "
+                 "or firmware display, or the card is not used.", nz(gj_get_s(d, "address"), "?"),
+                 nz(gj_get_s(d, "vendor_id"), "?"), nz(gj_get_s(d, "product_id"), "?"));
+    }
+    if (!n)
+        warn(w, "NO_DISPLAY_CONTROLLER", "info", NULL,
+             "No PCI display controller was found. The display may be a firmware framebuffer or a hosted window.");
+    else if (n > 1)
+        warn(w, "MULTIPLE_ADAPTERS", "info", NULL,
+             "%d display controllers. Check which one shows the affected program.", n);
+}
+
+static void check_drivers(const gj *r, gj *w)
+{
+    const gj *drivers = gj_get(r, "drivers"), *d;
+    for (d = drivers ? drivers->first : NULL; d; d = d->next)
+    {
+        const gj *mem = gj_get(d, "memory");
+        long long total = -1, freev = -1;
+        gj_get_i(gj_get(mem, "total"), "value", &total);
+        gj_get_i(gj_get(mem, "free"), "value", &freev);
+        if (total >= 0 && freev > total)
+            warn(w, "GFX_MEMORY_INCONSISTENT", "warning", gj_get_s(d, "id"),
+                 "%s reports more free video memory (%lld) than in total (%lld).",
+                 nz(gj_get_s(d, "name"), "A driver"), freev, total);
+    }
+}
+
+static void check_sensors(const gj *r, gj *w)
+{
+    const gj *sens = gj_get(r, "sensors"), *objs, *s;
+    objs = gj_get(sens, "objects");
+    for (s = objs ? objs->first : NULL; s; s = s->next)
+    {
+        const gj *entries = gj_get(s, "entries"), *e;
+        const char *sname = nz(gj_get_s(s, "hardware_name"), nz(gj_get_s(s, "name"), "sensor"));
+        const char *assoc = gj_get_s(s, "association");
+        int unanswered = 0;
+        if (assoc && !strcmp(assoc, "none"))
+            warn(w, "SENSOR_UNASSIGNED", "info", gj_get_s(s, "id"),
+                 "%s declares no device it measures; it is listed as unassigned.", sname);
+        for (e = entries ? entries->first : NULL; e; e = e->next)
+        {
+            long long value = 0, max = 0, min = 0;
+            const char *st = gj_get_s(e, "status");
+            const char *kind = gj_get_s(e, "kind");
+            if (st && strcmp(st, "ok"))
+            {
+                unanswered++;
+                continue;
+            }
+            if (!gj_get_i(e, "value", &value) || !gj_get_i(e, "max", &max))
+                continue;
+            gj_get_i(e, "min", &min);
+            if (kind && !strcmp(kind, "reading") && max > 0 && value > max)
+            {
+                char v[48], m[48];
+                long long code = unit_code_of(e);
+                gi_format_unit_value(v, sizeof(v), value, code);
+                gi_format_unit_value(m, sizeof(m), max, code);
+                warn(w, "SENSOR_ABOVE_MAXIMUM", "warning", gj_get_s(s, "id"),
+                     "%s: %s reads %s but reports a maximum of %s (raw %lld and %lld %s). The provider may "
+                     "give the two in different units; the raw values are kept unchanged.",
+                     sname, nz(gj_get_s(e, "id"), "entry"), v, m, value, max, gi_unit_name(code));
+            }
+            if (kind && !strcmp(kind, "reading") && max > 0 && min > max)
+                warn(w, "SENSOR_RANGE_INVERTED", "warning", gj_get_s(s, "id"),
+                     "%s: %s has a minimum above its maximum (%lld > %lld).", sname,
+                     nz(gj_get_s(e, "id"), "entry"), min, max);
+        }
+        if (unanswered)
+            warn(w, "SENSOR_ENTRY_UNANSWERED", "info", gj_get_s(s, "id"),
+                 "%s: %d of its entries did not answer.", sname, unanswered);
+    }
+}
+
+static void check_virgl(const gj *r, gj *w)
+{
+    const char *status = gj_sval(gj_get(gj_path(r, "virgl.env.VirGL-Status"), "value"));
+    if (!status)
+        return;
+    if (!strncmp(status, "softpipe", 8))
+        warn(w, "VIRGL_FALLBACK", "warning", "virgl",
+             "The last OpenGL program got the software renderer instead of VirGL: \"%s\". "
+             "This is the last program's result, of unknown age; the affected program may differ.", status);
+    else if (strstr(status, "stopped") || strstr(status, "waiting"))
+        warn(w, "VIRGL_HOST_DELAY", "warning", "virgl",
+             "VirGL reported a slow or stopped host: \"%s\" (last OpenGL program, unknown age).", status);
+}
+
+static void check_environment(const gj *r, gj *w)
+{
+    const gj *env = gj_get(r, "environment"), *e;
+    for (e = env ? env->first : NULL; e; e = e->next)
+    {
+        const char *name = gj_get_s(e, "name");
+        const char *a = gj_get_s(e, "env"), *b = gj_get_s(e, "envarc");
+        if (!name || !strncmp(name, "VirGL-", 6))
+            continue;
+        if ((a && b && strcmp(a, b)) || (!a && b))
+            warn(w, "ENV_NOT_SAVED_VALUE", "info", name,
+                 "%s is \"%s\" now but \"%s\" is saved in ENVARC: for the next start.", name, a ? a : "(unset)", b);
+    }
+}
+
+static void check_components(const gj *r, gj *w)
+{
+    const gj *loaded = gj_path(r, "components.loaded"), *files = gj_path(r, "components.files"), *l, *f;
+    for (l = loaded ? loaded->first : NULL; l; l = l->next)
+    {
+        const char *name = gj_get_s(l, "name");
+        long lmaj, lmin;
+        if (!name || !parse_version(gj_get_s(l, "version"), &lmaj, &lmin))
+            continue;
+        for (f = files ? files->first : NULL; f; f = f->next)
+        {
+            const char *path = gj_get_s(f, "path");
+            long fmaj, fmin;
+            if (!path || strcmp(basename_of(path), name))
+                continue;
+            if (parse_version(gj_get_s(f, "version"), &fmaj, &fmin) && (fmaj != lmaj || fmin != lmin))
+                warn(w, "COMPONENT_VERSION_DIFFERS", "warning", name,
+                     "%s in memory is %ld.%ld but %s is %ld.%ld. The system has not been restarted since "
+                     "an update, or another copy was loaded.", name, lmaj, lmin, path, fmaj, fmin);
+        }
+    }
+}
+
+static const gj *default_screen(const gj *r)
+{
+    const gj *list = gj_get(r, "screens"), *s;
+    for (s = list ? list->first : NULL; s; s = s->next)
+        if (gj_is_true(gj_get(s, "default")))
+            return s;
+    return list ? list->first : NULL;
+}
+
+static void check_screens(const gj *r, gj *w)
+{
+    const gj *s = default_screen(r);
+    long long depth = 0;
+    if (s && gj_get_i(s, "depth", &depth) && depth > 0 && depth <= 8)
+        warn(w, "SCREEN_PALETTE", "info", nz(gj_get_s(s, "public_name"), NULL),
+             "The default screen has %lld bit colour. OpenGL programs need a true-colour (15 bit or more) screen.",
+             depth);
+    if (s && !gj_get_s(s, "driver_name") && gj_get(s, "width"))
+        warn(w, "SCREEN_DRIVER_UNKNOWN", "info", nz(gj_get_s(s, "public_name"), NULL),
+             "The driver behind the default screen could not be identified.");
+}
+
+static void check_probe(const gj *r, gj *w)
+{
+    const gj *p = gj_get(r, "probe");
+    const char *st = gj_get_s(p, "status");
+    if (!p || !st)
+        return;
+    if (!strcmp(st, "fail"))
+        warn(w, "PROBE_FAILED", "warning", "probe", "The render test found a problem: %s.",
+             nz(gj_get_s(p, "first_failure"), "see the render test section"));
+    else if (!strcmp(st, "incomplete"))
+        warn(w, "PROBE_INCOMPLETE", "error", "probe",
+             "The render test did not finish; the last step it started was \"%s\".",
+             nz(gj_get_s(p, "last_step"), "unknown"));
+    else if (!strcmp(st, "no_context"))
+        warn(w, "PROBE_NO_CONTEXT", "warning", "probe", "The render test could not create an OpenGL context: %s.",
+             nz(gj_get_s(p, "first_failure"), "no reason given"));
+}
+
+/*** The summary ************************************************************/
+
+static void summary(gj *r, gj *sum)
+{
+    const gj *pci = gj_get(r, "pci"), *list, *d, *s, *sens, *o;
+    const char *vg;
+    int nsens = 0, assigned = 0;
+
+    list = gj_get(pci, "display_controllers");
+    for (d = list ? list->first : NULL; d; d = d->next)
+    {
+        const gj *drv = gj_get(d, "drivers");
+        const char *dn = (drv && drv->first) ? gj_sval(drv->first) : NULL;
+        gj_push(sum, gj_strf("Adapter %s: %s %s%s%s%s", nz(gj_get_s(d, "address"), "?"),
+                             nz(gj_get_s(d, "vendor_name"), nz(gj_get_s(d, "vendor_id"), "?")),
+                             nz(gj_get_s(d, "product_name"), nz(gj_get_s(d, "product_id"), "?")),
+                             dn ? ", driven by " : (gj_get_s(d, "owner") ? ", owner " : ", no driver"),
+                             dn ? dn : nz(gj_get_s(d, "owner"), ""), ""));
+    }
+    if (list && !list->count)
+        gj_push(sum, gj_str("No PCI display controller"));
+
+    if ((s = default_screen(r)))
+    {
+        long long wv = 0, hv = 0, dv = 0;
+        gj_get_i(s, "width", &wv);
+        gj_get_i(s, "height", &hv);
+        gj_get_i(s, "depth", &dv);
+        gj_push(sum, gj_strf("Desktop %lldx%lld, %lld bit, %s, driver %s", wv, hv, dv,
+                             nz(gj_get_s(s, "pixel_format"), "?"), nz(gj_get_s(s, "driver_name"), "unknown")));
+    }
+
+    vg = gj_sval(gj_get(gj_path(r, "virgl.env.VirGL-Status"), "value"));
+    if (vg)
+        gj_push(sum, gj_strf("VirGL, last OpenGL program: %s", vg));
+
+    sens = gj_get(r, "sensors");
+    o = gj_get(sens, "objects");
+    for (d = o ? o->first : NULL; d; d = d->next)
+    {
+        const char *a = gj_get_s(d, "association");
+        nsens++;
+        if (a && !strcmp(a, "relation"))
+            assigned++;
+    }
+    if (nsens)
+        gj_push(sum, gj_strf("Sensors: %d objects, %d tied to a device", nsens, assigned));
+    else if (sens)
+        gj_push(sum, gj_strf("Sensors: none%s", gj_get_s(sens, "reason") ? " (telemetry unavailable)" : ""));
+
+    if (gj_get(r, "probe"))
+    {
+        const gj *p = gj_get(r, "probe");
+        gj_push(sum, gj_strf("Render test: %s%s%s", nz(gj_get_s(p, "status"), "?"),
+                             gj_get_s(p, "renderer") ? ", renderer " : "", nz(gj_get_s(p, "renderer"), "")));
+    }
+    else
+        gj_push(sum, gj_str("Render test: not run (passive report)"));
+}
+
+void gi_analyse(gj *r)
+{
+    gj *w, *s;
+    if (!r || r->type != GJ_OBJ)
+        return;
+    drop_member(r, "summary");
+    drop_member(r, "warnings");
+    s = gj_arr();
+    w = gj_arr();
+    check_probe(r, w);
+    check_virgl(r, w);
+    check_sensors(r, w);
+    check_components(r, w);
+    check_drivers(r, w);
+    check_pci(r, w);
+    check_screens(r, w);
+    check_environment(r, w);
+    summary(r, s);
+    /* errors first, then warnings, then notes; order kept within each */
+    {
+        static const char *const order[] = { "error", "warning", "info", NULL };
+        gj *sorted = gj_arr(), *n, *next;
+        int k;
+        for (k = 0; order[k]; k++)
+        {
+            gj *prev = NULL;
+            for (n = w->first; n; n = next)
+            {
+                const char *sev = gj_get_s(n, "severity");
+                next = n->next;
+                if (order[k + 1] && (!sev || strcmp(sev, order[k])))
+                {
+                    prev = n;
+                    continue;
+                }
+                if (prev)
+                    prev->next = next;
+                else
+                    w->first = next;
+                if (w->last == n)
+                    w->last = prev;
+                w->count--;
+                n->next = NULL;
+                gj_push(sorted, n);
+            }
+        }
+        gj_free(w);
+        w = sorted;
+    }
+    /* summary and warnings come right after the incident notes */
+    {
+        gj *inc = gj_get(r, "incident");
+        if (inc)
+        {
+            s->key = strdup("summary");
+            w->key = strdup("warnings");
+            s->next = w;
+            w->next = inc->next;
+            inc->next = s;
+            if (r->last == inc)
+                r->last = w;
+            r->count += 2;
+        }
+        else
+        {
+            gj_set(r, "summary", s);
+            gj_set(r, "warnings", w);
+        }
+    }
+}

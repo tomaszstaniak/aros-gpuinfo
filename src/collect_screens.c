@@ -1,0 +1,190 @@
+/*
+ * GPUInfo: the screens that are open, and which graphics driver shows each.
+ *
+ * Only public information: size, depth, mode, pixel layout, row length and
+ * the monitor's timing figures. Screen contents are never read.
+ */
+#include "platform.h"
+#include "collect.h"
+#include "gpuinfo.h"
+
+#include <stdio.h>
+#include <string.h>
+
+extern struct IntuitionBase *IntuitionBase;
+extern struct Library *CyberGfxBase;
+
+int gi_gfx_bases(void);
+
+static const char *pixfmt_name(IPTR f)
+{
+    static const char *const names[] =
+    {
+        "LUT8", "RGB15", "BGR15", "RGB15PC", "BGR15PC", "RGB16", "BGR16", "RGB16PC",
+        "BGR16PC", "RGB24", "BGR24", "ARGB32", "BGRA32", "RGBA32"
+    };
+    return f < sizeof(names) / sizeof(names[0]) ? names[f] : "other";
+}
+
+struct scr_info
+{
+    struct Screen *s;
+    char title[80];
+    char pubname[64];
+    int is_default;
+};
+
+static void add_screen(struct gi_coll *c, gj *list, struct scr_info *si, int front)
+{
+    struct Screen *s = si->s;
+    struct BitMap *bm = s->RastPort.BitMap;
+    ULONG modeid = GetVPModeID(&s->ViewPort);
+    gj *e = gj_push(list, gj_obj()), *timing;
+    struct NameInfo ni;
+    struct MonitorInfo mi;
+    struct DimensionInfo di;
+
+    gj_set(e, "public_name", si->pubname[0] ? gj_str(si->pubname) : gj_null());
+    gj_set(e, "title", si->title[0] ? gj_str(si->title) : gj_null());
+    gj_set_bool(e, "default", si->is_default);
+    gj_set_bool(e, "frontmost", front);
+    gj_set_int(e, "width", s->Width);
+    gj_set_int(e, "height", s->Height);
+    gj_set_int(e, "depth", (long long)GetBitMapAttr(bm, BMA_DEPTH));
+    gj_set(e, "mode_id", gj_strf("0x%08lx", (unsigned long)modeid));
+
+    if (modeid != (ULONG)INVALID_ID)
+    {
+        if (GetDisplayInfoData(NULL, (UBYTE *)&ni, sizeof(ni), DTAG_NAME, modeid) > 0)
+            gj_set(e, "mode_name", gi_safe_str((const char *)ni.Name, sizeof(ni.Name)));
+        if (GetDisplayInfoData(NULL, (UBYTE *)&di, sizeof(di), DTAG_DIMS, modeid) > 0)
+        {
+            gj_set_int(e, "mode_max_depth", di.MaxDepth);
+            gj_set_int(e, "mode_nominal_width", di.Nominal.MaxX - di.Nominal.MinX + 1);
+            gj_set_int(e, "mode_nominal_height", di.Nominal.MaxY - di.Nominal.MinY + 1);
+        }
+        timing = gj_set_obj(e, "timing");
+        if (GetDisplayInfoData(NULL, (UBYTE *)&mi, sizeof(mi), DTAG_MNTR, modeid) > 0)
+        {
+            if (mi.Mspc && mi.Mspc->ms_Node.xln_Name)
+                gj_set(e, "monitor", gi_safe_str((const char *)mi.Mspc->ms_Node.xln_Name, 48));
+            gj_set_int(timing, "total_rows", mi.TotalRows);
+            gj_set_int(timing, "total_colorclocks", mi.TotalColorClocks);
+            gj_set_str(timing, "source", "graphics.library DTAG_MNTR; refresh rate is not reported by this interface");
+        }
+        else
+            gj_set_str(timing, "status", "unavailable");
+    }
+
+    if (CyberGfxBase && GetCyberMapAttr(bm, CYBRMATTR_ISCYBERGFX))
+    {
+        IPTR f = GetCyberMapAttr(bm, CYBRMATTR_PIXFMT);
+        gj_set_str(e, "pixel_format", pixfmt_name(f));
+        gj_set_int(e, "pixel_format_code", (long long)f);
+        gj_set_int(e, "bytes_per_pixel", (long long)GetCyberMapAttr(bm, CYBRMATTR_BPPIX));
+        gj_set_int(e, "bytes_per_row", (long long)GetCyberMapAttr(bm, CYBRMATTR_XMOD));
+        gj_set_int(e, "bitmap_width", (long long)GetCyberMapAttr(bm, CYBRMATTR_WIDTH));
+        gj_set_int(e, "bitmap_height", (long long)GetCyberMapAttr(bm, CYBRMATTR_HEIGHT));
+    }
+    else
+        gj_set_str(e, "pixel_format", "planar or not a CyberGraphX bitmap");
+
+    /* Which driver draws it: the HIDD object behind the bitmap */
+    gj_set(e, "driver", gj_null());
+    if (gi_gfx_bases() && IS_HIDD_BM(bm) && HIDD_BM_OBJ(bm))
+    {
+        OOP_Object *gfx = NULL;
+#if GI_HAVE_DISPLAY_CLASS
+        OOP_Object *disp = NULL;
+        OOP_GetAttr(HIDD_BM_OBJ(bm), aHidd_BitMap_Display, (IPTR *)&disp);
+        if (disp)
+        {
+            IPTR dn = 0;
+            OOP_GetAttr(disp, aHidd_Display_GfxHidd, (IPTR *)&gfx);
+            OOP_GetAttr(disp, aHidd_Display_Name, &dn);
+            if (dn)
+                gj_set(e, "display", gi_safe_str((const char *)dn, 64));
+        }
+#else
+        OOP_GetAttr(HIDD_BM_OBJ(bm), aHidd_BitMap_GfxHidd, (IPTR *)&gfx);
+#endif
+        if (gfx)
+        {
+            const struct gi_objref *r = gi_find_ref(c->drivers, c->ndrivers, gfx);
+            IPTR nm = 0;
+            OOP_GetAttr(gfx, aHidd_Name, &nm);
+            gj_set(e, "driver", r ? gj_str(r->id) : gj_null());
+            gj_set(e, "driver_name", nm ? gi_safe_str((const char *)nm, 64) : gj_null());
+            if (r)
+                gj_push(gj_get(r->node, "screens") ? gj_get(r->node, "screens") : gj_set_arr(r->node, "screens"),
+                        gj_str(si->pubname[0] ? si->pubname : si->title));
+        }
+    }
+}
+
+void gi_collect_screens(struct gi_coll *c)
+{
+    gj *list = gj_set_arr(c->report, "screens");
+    struct scr_info si[16];
+    struct List *pubs;
+    struct PubScreenNode *psn;
+    struct Screen *s, *front, *def;
+    ULONG lock;
+    int n = 0, i;
+
+    /* Names first, under the public screen list lock */
+    def = LockPubScreen(NULL);
+    pubs = LockPubScreenList();
+    lock = LockIBase(0);
+    front = IntuitionBase->FirstScreen;
+    for (s = IntuitionBase->FirstScreen; s && n < 16; s = s->NextScreen)
+    {
+        memset(&si[n], 0, sizeof(si[n]));
+        si[n].s = s;
+        gi_copy_str(si[n].title, sizeof(si[n].title), (const char *)s->DefaultTitle);
+        si[n].is_default = s == def;
+        for (psn = (struct PubScreenNode *)pubs->lh_Head; psn->psn_Node.ln_Succ;
+             psn = (struct PubScreenNode *)psn->psn_Node.ln_Succ)
+        {
+            if (psn->psn_Screen == s)
+            {
+                gi_copy_str(si[n].pubname, sizeof(si[n].pubname), psn->psn_Node.ln_Name);
+                break;
+            }
+        }
+        n++;
+    }
+    UnlockIBase(lock);
+    UnlockPubScreenList();
+
+    /* The default public screen is locked, so it stays open; others are
+       read while the list was known a moment ago: lock each public one */
+    for (i = 0; i < n; i++)
+    {
+        struct Screen *locked = NULL;
+        if (si[i].pubname[0])
+        {
+            locked = LockPubScreen((CONST_STRPTR)si[i].pubname);
+            if (locked != si[i].s)
+            {
+                if (locked)
+                    UnlockPubScreen(NULL, locked);
+                continue;   /* closed meanwhile */
+            }
+        }
+        else if (si[i].s != def)
+        {
+            /* a private screen: only listed, its fields are not read safely */
+            gj *e = gj_push(list, gj_obj());
+            gj_set(e, "title", si[i].title[0] ? gj_str(si[i].title) : gj_null());
+            gj_set_str(e, "status", "private screen, not inspected");
+            continue;
+        }
+        add_screen(c, list, &si[i], si[i].s == front);
+        if (locked)
+            UnlockPubScreen(NULL, locked);
+    }
+    if (def)
+        UnlockPubScreen(NULL, def);
+    snprintf(c->step_note, sizeof(c->step_note), "%d screens", n);
+}
