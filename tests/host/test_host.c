@@ -266,6 +266,31 @@ static void test_compare(void)
     gj_free(two);
 }
 
+static void test_virgl_counters(void)
+{
+    gj *r = load("synthetic-virgl-counters.json");
+    char *text;
+    gi_analyse(r);
+    CHECK(warning(r, "VIRGL_HOST_STOPPED") != NULL, "host stop counted from the provider");
+    CHECK(warning(r, "VIRGL_FALLBACKS") != NULL, "fallbacks counted from the provider");
+    {
+        const gj *w = gj_get(r, "warnings"), *x;
+        int unassigned_virgl = 0;
+        for (x = w ? w->first : NULL; x; x = x->next)
+            if (gj_get_s(x, "subject") && !strcmp(gj_get_s(x, "subject"), "sensor:9") &&
+                !strcmp(gj_get_s(x, "code"), "SENSOR_UNASSIGNED"))
+                unassigned_virgl = 1;
+        CHECK(!unassigned_virgl, "the counter provider is not an unassigned sensor");
+    }
+    text = gi_text_report(r, NULL);
+    CHECK(text && strstr(text, "Driver started") && strstr(text, "Live resources"), "counters in the VirGL section");
+    CHECK(text && strstr(text, "VirGL driver counters: 1 live context, 12 live resources"), "counters in the summary");
+    if (getenv("GI_SHOW"))
+        fputs(text, stdout);
+    free(text);
+    gj_free(r);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "tests/fixtures";
@@ -274,6 +299,7 @@ int main(int argc, char **argv)
     test_gm204();
     test_two_cards();
     test_compare();
+    test_virgl_counters();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

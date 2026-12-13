@@ -1,0 +1,63 @@
+#!/bin/sh
+# Package a built target into dist/:
+#   scripts/package.sh x86_64-abiv1 [REVISION]
+#   scripts/package.sh x86_64-abiv11 [REVISION]
+# Archive name: GPUInfo-<version>-r<N>-aros-x86_64-<abi>-pc.zip, a drawer
+# GPUInfo with the program, its icon, the render test, ReadMe and LICENSE.
+# An existing archive of the same name is never replaced.
+set -eu
+gpuinfo_script=$0
+. "$(dirname -- "$0")/env.sh"
+repo=$gpuinfo_repo
+target=${1:?target: x86_64-abiv1 or x86_64-abiv11}
+rev=${2:-1}
+version=$(sed -n 's/^#define GI_VERSION *"\(.*\)"/\1/p' "$repo/src/gpuinfo.h")
+build=$repo/build/$target
+case "$target" in
+  x86_64-abiv1) arch=aros-x86_64-abiv1-pc; label="AROS x86_64 ABIv1 (mainline)"
+    req="AROS x86_64 ABIv1 (mainline), a nightly of 2026-11-24 or later (built and tested
+with the nightly of 2026-12-08). Sensors need telemetry.hidd 50.3 or later and a
+driver that offers them; tying a sensor to a card needs hiddclass.hidd 1.3
+(nightlies from 2026-11-10). The window needs Zune (muimaster.library 19). The
+render test needs gl.library 20 or later."
+    lim="- VirGL driver counters appear with a VirGL package that provides them;
+  older packages only leave ENV:VirGL-Status and ENV:VirGL-Released." ;;
+  x86_64-abiv11) arch=aros-x86_64-abiv11-pc; label="AROS x86_64 ABIv11 distributions"
+    req="AROS x86_64 ABIv11 distributions (built for and tested on the ABIv11 2026.09
+base). The window needs Zune (muimaster.library 19). The render test needs
+gl.library 20 or later."
+    lim="- ABIv11 2026.09 has no object relations, so its sensors cannot be tied to a
+  card; they are listed as unassigned.
+- Display (connector) details are read on ABIv1 only." ;;
+  *) echo "Unknown target $target" >&2; exit 1 ;;
+esac
+for f in GPUInfo GPUInfoProbe; do
+  [ -f "$build/$f" ] || { echo "Build $target first: $build/$f is missing" >&2; exit 1; }
+done
+name=GPUInfo-$version-r$rev-$arch
+dist=$repo/dist
+archive=$dist/$name.zip
+[ -e "$archive" ] && { echo "$archive exists; raise the revision" >&2; exit 1; }
+stage=$repo/build/package-$target
+rm -rf "$stage"
+mkdir -p "$stage/GPUInfo" "$dist"
+cp "$build/GPUInfo" "$build/GPUInfoProbe" "$stage/GPUInfo/"
+python3 "$repo/scripts/mkinfo.py" "$repo/packaging/assets/base-tool.info" "$stage/GPUInfo/GPUInfo.info" --stack 262144
+cp "$repo/LICENSE" "$stage/GPUInfo/LICENSE"
+REQ="$req" LIM="$lim" python3 - "$repo/packaging/ReadMe" "$stage/GPUInfo/ReadMe" "$version" "$label" <<'EOF'
+import os, sys
+src, dst, version, label = sys.argv[1:5]
+text = open(src).read()
+text = text.replace("@VERSION@", version).replace("@TARGET@", label)
+text = text.replace("@REQUIREMENTS@", os.environ["REQ"]).replace("@LIMITS@", os.environ["LIM"])
+open(dst, "w", newline="\n").write(text)
+EOF
+# No build-machine paths in what is delivered
+if grep -a -l -E "/Users/|/Volumes/|/home/[a-z]" "$stage/GPUInfo/"* >/dev/null 2>&1; then
+  grep -a -l -E "/Users/|/Volumes/|/home/[a-z]" "$stage/GPUInfo/"* >&2
+  echo "host paths found in the package" >&2
+  exit 1
+fi
+(cd "$stage" && TZ=UTC zip -q -X -r "$archive" GPUInfo)
+(cd "$dist" && shasum -a 256 "$name.zip" >> SHA256SUMS)
+echo "$archive"

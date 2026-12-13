@@ -482,6 +482,9 @@ static void ident(gj *out, const char *key, const gj *r)
     gj_set(o, "tool_version", gj_str(gj_sval(gj_path(r, "tool.version"))));
     gj_set(o, "application", gj_str(gj_sval(gj_path(r, "incident.application"))));
     gj_set(o, "symptom", gj_str(gj_sval(gj_path(r, "incident.symptom"))));
+    gj_set(o, "steps", gj_str(gj_sval(gj_path(r, "incident.steps"))));
+    gj_set(o, "presentation", gj_str(gj_sval(gj_path(r, "incident.presentation"))));
+    gj_set_bool(o, "render_test", gj_get(r, "probe") != NULL);
 }
 
 gj *gi_compare(const gj *good, const gj *bad)
@@ -521,6 +524,11 @@ gj *gi_compare(const gj *good, const gj *bad)
     compare_environment(&c, good, bad);
     compare_sensors(&c, good, bad);
     compare_warnings(&c, good, bad);
+    if (!gj_get(good, "probe") && !gj_get(bad, "probe"))
+        note(&c, "Missing evidence: neither report has a render test; run GPUInfo PROBE on both systems to compare "
+             "renderers and pixel results.");
+    if (!gj_sval(gj_path(bad, "incident.steps")))
+        note(&c, "Missing evidence: the bad report has no steps to reproduce.");
     note(&c, "Not compared: capture times, durations, free memory and sensor readings (they change between any "
          "two runs).");
     return out;
@@ -546,6 +554,15 @@ char *gi_compare_text(const gj *cmpr, size_t *len)
              nz(gj_sval(gj_path(cmpr, "bad.time")), "?"), nz(gj_sval(gj_path(cmpr, "bad.target")), "?"),
              gj_sval(gj_path(cmpr, "bad.application")) ? ", " : "", nz(gj_sval(gj_path(cmpr, "bad.application")), ""));
     ADD(line);
+    if (gj_sval(gj_path(cmpr, "bad.symptom")) || gj_sval(gj_path(cmpr, "bad.steps")))
+    {
+        snprintf(line, sizeof(line), "\nProblem (bad report)\n  What is wrong: %s\n  Steps: %s\n  Shown: %s\n",
+                 nz(gj_sval(gj_path(cmpr, "bad.symptom")), "(not given)"),
+                 nz(gj_sval(gj_path(cmpr, "bad.steps")), "(not given)"),
+                 nz(gj_sval(gj_path(cmpr, "bad.presentation")), "(not given)"));
+        ADD(line);
+    }
+    ADD("\nObserved differences (facts from the two reports; causes are not inferred)\n");
     if (!ch || !ch->count)
         ADD("\nNo meaningful differences.\n");
     for (x = ch ? ch->first : NULL; x; x = x->next)

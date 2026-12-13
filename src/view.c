@@ -334,6 +334,16 @@ static void sec_sensors(const gj *r, struct out *o)
                 snprintf(where + strlen(where), sizeof(where) - strlen(where), "%s%s", where[0] ? ", " : "",
                          p ? p : nz(gj_get_s(x, "name"), "object"));
             }
+            {
+                const char *nm = gj_get_s(s, "name");
+                if (nm && !strcmp(nm, "virgl.hidd"))
+                {
+                    if (pass == 1)
+                        row(o, 0, 0, "Driver counters", gj_get_s(s, "id"), "%s (shown under VirGL)",
+                            nz(gj_get_s(s, "hardware_name"), "virgl.hidd"));
+                    continue;
+                }
+            }
             row(o, 0, tied ? 0 : 1, tied ? "Sensor" : "Unassigned sensor", gj_get_s(s, "id"), "%s%s%s%s",
                 nz(gj_get_s(s, "hardware_name"), nz(gj_get_s(s, "name"), "?")),
                 where[0] ? " (measures " : "", where, where[0] ? ")" : "");
@@ -414,8 +424,33 @@ static void sec_virgl(const gj *r, struct out *o)
                 if (!gj_get_i(x, "value", &v))
                     continue;
                 gj_get_i(x, "unit_code", &code);
+                if (gj_get_s(x, "id") && !strcmp(gj_get_s(x, "id"), "Driver started") && v > 0)
+                {
+                    /* minutes since 1 January 1978, local clock */
+                    long long days = v / 1440, mins = v % 1440;
+                    int y = 1978, m, len;
+                    static const int md[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+                    for (;;)
+                    {
+                        int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+                        if (days < 365 + leap)
+                            break;
+                        days -= 365 + leap;
+                        y++;
+                    }
+                    for (m = 0; m < 12; m++)
+                    {
+                        len = md[m] + (m == 1 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0));
+                        if (days < len)
+                            break;
+                        days -= len;
+                    }
+                    row(o, 1, 0, "Driver started", "counters run from here; compare rates only within one start",
+                        "%04d-%02d-%02lld %02lld:%02lld", y, m + 1, days + 1, mins / 60, mins % 60);
+                    continue;
+                }
                 gi_format_unit_value(val, sizeof(val), v, code);
-                row(o, 1, 0, nz(gj_get_s(x, "id"), "?"), NULL, "%s", val);
+                row(o, 1, 0, nz(gj_get_s(x, "id"), "?"), "since the driver started", "%s", val);
             }
         }
     }

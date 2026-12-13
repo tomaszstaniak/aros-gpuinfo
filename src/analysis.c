@@ -224,6 +224,27 @@ static void check_drivers(const gj *r, gj *w)
     }
 }
 
+/* The VirGL client's counters are a telemetry object, but no hardware sensor */
+static int is_counter_provider(const gj *s)
+{
+    const char *n = gj_get_s(s, "name"), *hw = gj_get_s(s, "hardware_name");
+    return (n && !strcmp(n, "virgl.hidd")) || (hw && strstr(hw, "VirGL client counters"));
+}
+
+static long long entry_by_id(const gj *s, const char *id, int *found)
+{
+    const gj *e;
+    long long v = 0;
+    *found = 0;
+    for (e = gj_get(s, "entries") ? gj_get(s, "entries")->first : NULL; e; e = e->next)
+        if (gj_get_s(e, "id") && !strcmp(gj_get_s(e, "id"), id) && gj_get_i(e, "value", &v))
+        {
+            *found = 1;
+            return v;
+        }
+    return 0;
+}
+
 static void check_sensors(const gj *r, gj *w)
 {
     const gj *sens = gj_get(r, "sensors"), *objs, *s;
@@ -234,6 +255,22 @@ static void check_sensors(const gj *r, gj *w)
         const char *sname = nz(gj_get_s(s, "hardware_name"), nz(gj_get_s(s, "name"), "sensor"));
         const char *assoc = gj_get_s(s, "association");
         int unanswered = 0;
+        if (is_counter_provider(s))
+        {
+            int f1, f2, f3;
+            long long stops = entry_by_id(s, "Host stops", &f1);
+            long long fb = entry_by_id(s, "Software fallbacks", &f2);
+            long long fails = entry_by_id(s, "Open failures", &f3);
+            if (f1 && stops > 0)
+                warn(w, "VIRGL_HOST_STOPPED", "warning", gj_get_s(s, "id"),
+                     "Since the VirGL driver started, the host stopped answering %lld time%s "
+                     "(a command was given up on).", stops, stops == 1 ? "" : "s");
+            if (f2 && fb > 0)
+                warn(w, "VIRGL_FALLBACKS", "warning", gj_get_s(s, "id"),
+                     "Since the VirGL driver started, %lld OpenGL program%s got the software renderer instead "
+                     "(%lld could not get a VirGL context).", fb, fb == 1 ? "" : "s", f3 ? fails : 0);
+            continue;
+        }
         if (assoc && !strcmp(assoc, "none"))
             warn(w, "SENSOR_UNASSIGNED", "info", gj_get_s(s, "id"),
                  "%s declares no device it measures; it is listed as unassigned.", sname);
@@ -405,6 +442,17 @@ static void summary(gj *r, gj *sum)
     for (d = o ? o->first : NULL; d; d = d->next)
     {
         const char *a = gj_get_s(d, "association");
+        if (is_counter_provider(d))
+        {
+            int f1, f2, f3, f4;
+            long long c = entry_by_id(d, "Live contexts", &f1), res = entry_by_id(d, "Live resources", &f2);
+            long long st = entry_by_id(d, "Host stops", &f3), fb = entry_by_id(d, "Software fallbacks", &f4);
+            gj_push(sum, gj_strf("VirGL driver counters: %lld live context%s, %lld live resource%s, %lld host stop%s, "
+                                 "%lld software fallback%s since the driver started", c, c == 1 ? "" : "s", res,
+                                 res == 1 ? "" : "s", st, st == 1 ? "" : "s", fb, fb == 1 ? "" : "s"));
+            (void)f1; (void)f2; (void)f3; (void)f4;
+            continue;
+        }
         nsens++;
         if (a && !strcmp(a, "relation"))
             assigned++;

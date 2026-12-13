@@ -216,8 +216,14 @@ static void fill_sections(void)
             snprintf(titles[s], sizeof(titles[s]), "%s (%lu)", gi_section_title(s),
                      (unsigned long)gj_path(G.snap, "pci.display_controllers")->count);
         else if (s == GI_SEC_SENSORS && gj_path(G.snap, "sensors.objects"))
-            snprintf(titles[s], sizeof(titles[s]), "%s (%lu)", gi_section_title(s),
-                     (unsigned long)gj_path(G.snap, "sensors.objects")->count);
+        {
+            const gj *o;
+            unsigned long n = 0;
+            for (o = gj_path(G.snap, "sensors.objects")->first; o; o = o->next)
+                if (!gj_get_s(o, "name") || strcmp(gj_get_s(o, "name"), "virgl.hidd"))
+                    n++;
+            snprintf(titles[s], sizeof(titles[s]), "%s (%lu)", gi_section_title(s), n);
+        }
         else
             snprintf(titles[s], sizeof(titles[s]), "%s", gi_section_title(s));
         if (s == keep)
@@ -772,10 +778,14 @@ static void compare_save(void)
 static Object *button(const char *label, const char *help)
 {
     Object *b = MUI_MakeObject(MUIO_Button, (IPTR)label);
+    const char *u = strchr(label, '_');
     if (b)
     {
         set(b, MUIA_CycleChain, 1);
         set(b, MUIA_ShortHelp, (IPTR)help);
+        /* the underlined letter presses the button */
+        if (u && u[1])
+            set(b, MUIA_ControlChar, (IPTR)(unsigned char)((u[1] >= 'A' && u[1] <= 'Z') ? u[1] + 32 : u[1]));
     }
     return b;
 }

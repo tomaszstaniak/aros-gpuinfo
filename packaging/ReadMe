@@ -1,0 +1,105 @@
+GPUInfo @VERSION@
+=============
+
+GPUInfo collects what you need to report a graphics problem on AROS: which
+graphics card and driver the system uses, the screen mode and its pixel
+layout, the graphics libraries in memory and on disk, the card's sensors
+where the driver offers them, and what the last OpenGL program got from
+VirGL. It does all this without opening OpenGL, so it also works when
+OpenGL is broken or not installed, and it does not change your system.
+
+This package is for @TARGET@.
+
+
+Using it from Workbench
+-----------------------
+Double-click GPUInfo. It collects a report at once and shows it in
+sections on the left. Warnings about things that look wrong are at the top
+of the Summary.
+
+  Notes...        what program shows the problem, what is wrong and how to
+                  make it happen again; this goes into the report
+  Render test...  an optional OpenGL test (see below)
+  Copy            copies the section shown to the clipboard
+  Save...         saves the report. A name ending in .json saves the JSON
+                  file, .txt the text, any other name both files.
+  Collect again   a new report, for example after you changed something
+
+The Project menu also opens a saved report and compares the report shown
+with an earlier "good" one.
+
+
+Using it from a Shell
+---------------------
+  GPUInfo                            the report as text
+  GPUInfo JSON                       the report as JSON
+  GPUInfo REPORT=RAM:gpu.txt         saved to a file (JSON with JSON)
+  GPUInfo APP="Program" SYMPTOM="what is wrong" STEPS="how" WINDOW
+                                     the same with your notes; FULLSCREEN
+                                     instead of WINDOW when it happens on a
+                                     screen of its own
+  GPUInfo PROBE REPORT=RAM:gpu.json JSON
+                                     saves the report first, then runs the
+                                     render test and saves again with its
+                                     results
+  GPUInfo COMPARE=good.json WITH=bad.json
+                                     what changed between two reports
+  GPUInfo GUI                        the window
+
+Return codes: 0 done, 5 COMPARE found differences, 10 a file could not be
+read or written, 20 no report could be made.
+
+
+The render test
+---------------
+The render test is a separate program, GPUInfoProbe, in the same drawer.
+It opens a small window, creates its own OpenGL context and checks solid
+colours, the order of the red, green and blue channels, transparency,
+clipped edges, reading back an odd-width area, texture uploads, a resize,
+and whether the window really shows what OpenGL drew. A wrong colour in the
+window while OpenGL read back the right one points at the way the picture
+reaches the screen rather than at the renderer.
+
+GPUInfo saves the report before the test starts (as GPUInfo-passive.json in
+GPUInfo's drawer, or in T:), because a broken driver may stop the whole
+system. The test describes its own OpenGL context, not the one of the
+program you are reporting, and it replaces ENV:VirGL-Status with its own
+result.
+
+
+What is in a report
+-------------------
+Graphics cards on the PCI bus with their numeric IDs (names come from
+DEVS:pci.ids when it is installed), the graphics drivers and the displays
+they drive, every open public screen, sensors (temperature, fan, voltage,
+power) as the driver reports them, with their thresholds and limits, and
+the VirGL status. Values are kept as the system gave them; a value that
+cannot be read says why. A sensor is tied to a card only when its driver
+says which card it measures.
+
+A report leaves out your user name, file paths outside the graphics
+libraries and drivers, environment variables other than the graphics ones,
+and anything shown on the screen. Have a look at the text before you send
+it anywhere.
+
+
+Requirements
+------------
+@REQUIREMENTS@
+
+
+Files
+-----
+GPUInfo         the program, with its icon
+GPUInfoProbe    the render test, started by GPUInfo
+ReadMe          this file
+LICENSE         MIT licence
+
+
+Known limits
+------------
+- Sensors appear only where a driver offers them; most drivers do not yet.
+- The refresh rate of a screen mode is not available from the system
+  interfaces GPUInfo reads.
+- PCI BAR sizes are address windows, not the amount of video memory.
+@LIMITS@
