@@ -4,15 +4,26 @@
  * It opens a small window on the default public screen, creates its own
  * OpenGL context and checks what the renderer produces: solid colours,
  * channel order, alpha blending, clipped edges, an odd-width readback
- * (row pitch), texture uploads in RGBA and BGRA order, a resize, and finally
- * whether the window shows what OpenGL read back (presentation).
+ * (row pitch), texture uploads in RGBA and BGRA order, whether the window
+ * shows what OpenGL read back (presentation), a resize, repeated resizes
+ * with a pattern that shows shifted rows and leftovers of the previous
+ * frame, a sequence of frames, and the time per frame.
+ *
+ * SCANOUT sets the Mesa scan-out switches for this process only (local
+ * variables, so ENV: and ENVARC: stay as they are): "system" leaves them,
+ * "scanout3" and "scanout2" turn scan-out on with that many buffers, "off"
+ * turns it off. Where gallium.library can tell, the result says whether the
+ * window was shown through a scan-out framebuffer and a hardware plane. A
+ * picture on a hardware plane cannot be read from the window, so window
+ * checks give "inconclusive" there instead of a false failure.
  *
  * Every step is written to the journal before it runs, and the result file
  * is rewritten after each test, so a crash still leaves the last step and
  * the tests done so far. The results describe this program's context, not
  * the context of the program the report is about.
  *
- *   GPUInfoProbe RESULT=<file> JOURNAL=<file> [INJECT=swap|nocontext]
+ *   GPUInfoProbe RESULT=<file> JOURNAL=<file> [SCANOUT=system|scanout3|scanout2|off]
+ *                [INJECT=swap|nocontext]
  *
  * INJECT is for testing GPUInfo itself: "swap" exchanges red and blue in
  * every readback, "nocontext" behaves as if no context could be created.
@@ -32,6 +43,10 @@
 #include <proto/cybergraphics.h>
 #include <GL/gla.h>
 #include <GL/gl.h>
+#ifdef GI_ABI_V1
+#include <gallium/gallium.h>
+#include <proto/gallium.h>
+#endif
 
 #include "../json.h"
 
@@ -41,10 +56,13 @@
 #include <string.h>
 #include <sys/time.h>
 
-const char version_tag[] = "$VER: GPUInfoProbe 0.1 (13.12.2026)";
+const char version_tag[] = "$VER: GPUInfoProbe 0.2 (14.12.2026)";
 
 struct Library *GLBase;
 struct Library *CyberGfxBase;
+#ifdef GI_ABI_V1
+struct Library *GalliumBase;
+#endif
 
 #define WIN_W 96
 #define WIN_H 64
@@ -60,6 +78,13 @@ static long now_ms(void)
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return (long)(tv.tv_sec * 1000L + tv.tv_usec / 1000L);
+}
+
+static long long now_us(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (long long)tv.tv_sec * 1000000LL + tv.tv_usec;
 }
 
 /* One line, on disk before the step it names runs */
@@ -109,6 +134,17 @@ static struct rgba px(const unsigned char *p)
     return c;
 }
 
+/* Window pixels: INJECT=swap changes only what OpenGL reads back */
+static struct rgba raw(const unsigned char *p)
+{
+    struct rgba c;
+    c.r = p[0];
+    c.g = p[1];
+    c.b = p[2];
+    c.a = p[3];
+    return c;
+}
+
 static int near(struct rgba a, struct rgba e, int tol)
 {
     return abs(a.r - e.r) <= tol && abs(a.g - e.g) <= tol && abs(a.b - e.b) <= tol;
@@ -154,6 +190,15 @@ static void test_skip(gj *t, const char *why)
     gj_set_str(t, "result", "skip");
     gj_set_str(t, "detail", why);
     jlog("RESULT %s skip %s", gj_get_s(t, "name"), why);
+    save_result();
+}
+
+/* A window check that cannot see the picture: not a pass, not a failure */
+static void test_inconclusive(gj *t, const char *why)
+{
+    gj_set_str(t, "result", "inconclusive");
+    gj_set_str(t, "detail", why);
+    jlog("RESULT %s inconclusive %s", gj_get_s(t, "name"), why);
     save_result();
 }
 
@@ -434,11 +479,244 @@ static void test_texture(int w, int h, int bgra)
     test_end(t, 1, NULL);
 }
 
+/*** Scan-out state *********************************************************/
+
+/* What gallium.library says about the test window's presentation */
+struct sostate
+{
+    int known;      /* the library could be asked */
+    int active;     /* a scan-out framebuffer belongs to the window */
+    int on_plane;   /* a hardware plane shows it: the window cannot be read */
+    int buffers;
+};
+
+static struct sostate read_scanout(struct Window *win, gj *o)
+{
+    struct sostate st;
+    memset(&st, 0, sizeof(st));
+#ifdef GI_ABI_V1
+    if (!GalliumBase)
+    {
+        gj_put(o, "query", gj_str("gallium.library could not be opened"));
+        return st;
+    }
+    gj_put(o, "gallium_library", gj_strf("%u.%u", (unsigned)GalliumBase->lib_Version,
+                                         (unsigned)GalliumBase->lib_Revision));
+    if (GalliumBase->lib_Version < 26 || (GalliumBase->lib_Version == 26 && GalliumBase->lib_Revision < 1))
+    {
+        gj_put(o, "query", gj_str("this gallium.library cannot report scan-out (26.1 or later can)"));
+        return st;
+    }
+    st.known = 1;
+    gj_put(o, "query", gj_str("ok"));
+    {
+        APTR fb = FindScanoutFrameBuffer(win);
+        st.active = fb != NULL;
+        gj_put(o, "active", gj_bool(st.active));
+        if (fb)
+        {
+            st.on_plane = GetScanoutFrameBufferAttr(fb, SFBA_OnPlane) ? 1 : 0;
+            st.buffers = (int)GetScanoutFrameBufferAttr(fb, SFBA_Buffers);
+            gj_put(o, "buffers", gj_int(st.buffers));
+            gj_put(o, "on_plane", gj_bool(st.on_plane));
+            gj_put(o, "swaps", gj_int((long long)GetScanoutFrameBufferAttr(fb, SFBA_Swaps)));
+            if (GalliumBase->lib_Revision >= 2 || GalliumBase->lib_Version > 26)
+                gj_put(o, "no_wait", gj_bool(GetScanoutFrameBufferAttr(fb, SFBA_NoWait) ? 1 : 0));
+        }
+    }
+#else
+    (void)win;
+    gj_put(o, "query", gj_str("not available on this system"));
+#endif
+    return st;
+}
+
+/*** Presentation mode ******************************************************/
+
+static const char *const sovars[2] = { "MESA3DGL_NOSCANOUT", "MESA3DGL_SCANOUT_BUFFERS" };
+
+/* Local variables of this process: Mesa's GetVar() finds them before ENV: */
+static void apply_mode(const char *mode, gj *res)
+{
+    gj *req = gj_obj(), *sys = gj_obj();
+    char val[32];
+    int i;
+    for (i = 0; i < 2; i++)
+        gj_set(sys, sovars[i], GetVar((CONST_STRPTR)sovars[i], (STRPTR)val, sizeof(val), GVF_GLOBAL_ONLY) >= 0 ?
+               gj_str(val) : gj_null());
+    if (!mode || !strcmp(mode, "system"))
+        mode = "system";
+    else if (!strcmp(mode, "off"))
+    {
+        SetVar((CONST_STRPTR)sovars[0], (CONST_STRPTR)"1", -1, GVF_LOCAL_ONLY | LV_VAR);
+        gj_set_str(req, sovars[0], "1");
+    }
+    else if (!strcmp(mode, "scanout3") || !strcmp(mode, "scanout2"))
+    {
+        /* an empty local value hides a global MESA3DGL_NOSCANOUT */
+        SetVar((CONST_STRPTR)sovars[0], (CONST_STRPTR)"", 0, GVF_LOCAL_ONLY | LV_VAR);
+        SetVar((CONST_STRPTR)sovars[1], (CONST_STRPTR)(mode[7] == '3' ? "3" : "2"), -1, GVF_LOCAL_ONLY | LV_VAR);
+        gj_set_str(req, sovars[0], "");
+        gj_set_str(req, sovars[1], mode[7] == '3' ? "3" : "2");
+    }
+    else
+        mode = "system";
+    gj_put(res, "mode", gj_str(mode));
+    gj_put(res, "env_system", sys);
+    gj_put(res, "env_set_for_test", req);
+    /* what Mesa will read: GetVar() with no flags, local first */
+    {
+        gj *eff = gj_obj();
+        for (i = 0; i < 2; i++)
+            gj_set(eff, sovars[i], GetVar((CONST_STRPTR)sovars[i], (STRPTR)val, sizeof(val), 0) >= 0 ?
+                   gj_str(val) : gj_null());
+        gj_put(res, "env_seen_by_mesa", eff);
+    }
+}
+
+/*** Window readback ********************************************************/
+
+/* Why the window cannot be read, or NULL */
+static const char *window_unreadable(struct Window *win)
+{
+    if (!CyberGfxBase || GetBitMapAttr(win->RPort->BitMap, BMA_DEPTH) < 15)
+        return "the screen is not a true-colour CyberGraphX screen";
+    if (win->WLayer && win->WLayer->ClipRect == NULL)
+        return "the window is fully covered";
+    return NULL;
+}
+
+/* The window's inner area, top row first, RGBA */
+static unsigned char *read_window(struct Window *win, int w, int h)
+{
+    unsigned char *buf = calloc(1, (size_t)w * h * 4);
+    if (buf)
+        ReadPixelArray(buf, 0, 0, (UWORD)(w * 4), win->RPort, win->BorderLeft, win->BorderTop, (UWORD)w, (UWORD)h,
+                       RECTFMT_RGBA);
+    return buf;
+}
+
+/* What the test does when a hardware plane shows the window */
+static const char plane_note[] =
+    "the window is shown by a hardware plane (scan-out); reading the window cannot see that picture. "
+    "Check the screen by eye, or compare with scan-out off";
+
+/*** Test pattern ***********************************************************/
+
+/* Pixel (x, y) of frame k, y counted from the top of the window: red holds
+   the row, green the column, blue the frame. A shifted row, a column offset
+   and a leftover of the previous frame can be told apart. Windows stay below
+   128 rows and 256 columns so every row and column has its own value. */
+static int tag_of(int k)
+{
+    static const unsigned char t[8] = { 40, 200, 90, 240, 20, 140, 60, 180 };
+    return t[k & 7];
+}
+
+static void draw_pattern(int w, int h, int k)
+{
+    unsigned char *buf = malloc((size_t)w * h * 4);
+    int x, gy;
+    if (!buf)
+        return;
+    for (gy = 0; gy < h; gy++)
+    {
+        int y = h - 1 - gy;
+        unsigned char *p = buf + (size_t)gy * w * 4;
+        for (x = 0; x < w; x++, p += 4)
+        {
+            p[0] = (unsigned char)((y * 2) & 255);
+            p[1] = (unsigned char)(x & 255);
+            p[2] = (unsigned char)tag_of(k);
+            p[3] = 255;
+        }
+    }
+    ortho(w, h);
+    glDisable(GL_BLEND);
+    glDisable(GL_TEXTURE_2D);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glRasterPos2i(0, 0);
+    glDrawPixels(w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    free(buf);
+}
+
+struct pstat
+{
+    long total, bad, stale, shifted, other;
+    int shift;                  /* most common row shift of shifted pixels */
+    int fx, fy;                 /* first wrong pixel */
+    struct rgba first;
+};
+
+/* Compares an image (window order: top row first) with frame k */
+static void check_pattern(const unsigned char *buf, int w, int h, int from_gl, int k, int tol, struct pstat *s)
+{
+    int hist[128], x, row, best = 0, i;
+    memset(s, 0, sizeof(*s));
+    memset(hist, 0, sizeof(hist));
+    s->fx = s->fy = -1;
+    for (row = 0; row < h; row++)
+    {
+        int y = from_gl ? h - 1 - row : row;
+        const unsigned char *p = buf + (size_t)row * w * 4;
+        for (x = 0; x < w; x++, p += 4)
+        {
+            struct rgba a = from_gl ? px(p) : raw(p);
+            struct rgba e = { (y * 2) & 255, x & 255, tag_of(k), 255 };
+            s->total++;
+            if (near(a, e, tol))
+                continue;
+            s->bad++;
+            if (s->fx < 0)
+            {
+                s->fx = x;
+                s->fy = y;
+                s->first = a;
+            }
+            if (k > 0 && abs(a.b - tag_of(k - 1)) <= tol && abs(a.b - tag_of(k)) > tol)
+                s->stale++;
+            else if (abs(a.b - tag_of(k)) <= tol)
+            {
+                int d = ((a.r / 2) - y + 64 + 128) % 128 - 64;
+                s->shifted++;
+                hist[d + 64]++;
+            }
+            else
+                s->other++;
+        }
+    }
+    for (i = 0; i < 128; i++)
+        if (hist[i] > hist[best])
+            best = i;
+    s->shift = best - 64;
+}
+
+static void describe_pattern(char *out, size_t n, const struct pstat *s)
+{
+    long pct = s->total ? (s->bad * 100 + s->total - 1) / s->total : 0;
+    if (!s->bad)
+        snprintf(out, n, "ok");
+    else if (s->stale * 2 > s->bad)
+        snprintf(out, n, "%ld%% of the picture is from the previous frame", pct);
+    else if (s->shifted * 2 > s->bad && s->shift)
+        snprintf(out, n, "rows shifted by %d (%ld%% of the pixels)", s->shift, pct);
+    else if (s->shifted * 2 > s->bad)
+        snprintf(out, n, "columns shifted (%ld%% of the pixels)", pct);
+    else
+        snprintf(out, n, "%ld%% of the pixels are wrong, first at %d,%d: %d,%d,%d", pct, s->fx, s->fy, s->first.r,
+                 s->first.g, s->first.b);
+}
+
+/*** Window tests ***********************************************************/
+
 /* What the window shows after the swap, read from its RastPort */
 static void test_presentation(struct Window *win, GLAContext ctx, int w, int h)
 {
     gj *t = test_begin("presentation", "presentation");
     struct rgba e = { 255, 0, 255, 255 }, a;
+    struct sostate so;
+    const char *why;
     unsigned char *buf;
     int ok;
 
@@ -455,25 +733,18 @@ static void test_presentation(struct Window *win, GLAContext ctx, int w, int h)
     glASwapBuffers(ctx);
     glFinish();
     Delay(10);
-    if (!CyberGfxBase || GetBitMapAttr(win->RPort->BitMap, BMA_DEPTH) < 15)
+    so = read_scanout(win, gj_put(result, "scanout", gj_obj()));
+    if ((why = window_unreadable(win)))
     {
-        test_skip(t, "the screen is not a true-colour CyberGraphX screen");
+        test_skip(t, why);
         return;
     }
-    if (win->WLayer && win->WLayer->ClipRect == NULL)
-    {
-        test_skip(t, "the window is fully covered");
-        return;
-    }
-    if (!(buf = calloc(1, (size_t)w * h * 4)))
+    if (!(buf = read_window(win, w, h)))
     {
         test_skip(t, "out of memory");
         return;
     }
-    ReadPixelArray(buf, 0, 0, (UWORD)(w * 4), win->RPort, win->BorderLeft, win->BorderTop, (UWORD)w, (UWORD)h,
-                   RECTFMT_RGBA);
     {
-        /* window rows run top down */
         const int pts[3][2] = { { w / 2, h / 2 }, { 1, 1 }, { w - 2, h - 2 } };
         int i;
         for (i = 0; i < 3; i++)
@@ -485,15 +756,21 @@ static void test_presentation(struct Window *win, GLAContext ctx, int w, int h)
             {
                 set_expect(t, e, s, pts[i][0], pts[i][1]);
                 gj_set_str(t, "readback", "correct");
-                test_end(t, 0, "OpenGL read back the right colour but the window shows %d,%d,%d at %d,%d: "
-                         "the picture is lost or changed on its way to the screen", s.r, s.g, s.b, pts[i][0], pts[i][1]);
                 free(buf);
+                if (so.on_plane)
+                {
+                    test_inconclusive(t, plane_note);
+                    return;
+                }
+                test_end(t, 0, "OpenGL read back the right colour but the window shows %d,%d,%d at %d,%d: "
+                         "the picture is lost or changed on its way to the screen%s", s.r, s.g, s.b, pts[i][0],
+                         pts[i][1], so.active ? " (scan-out framebuffer, composited)" : "");
                 return;
             }
         }
     }
     free(buf);
-    test_end(t, 1, NULL);
+    test_end(t, 1, so.active ? (so.on_plane ? "scan-out on a hardware plane" : "scan-out, composited") : NULL);
 }
 
 static int wait_newsize(struct Window *win, int ms)
@@ -516,31 +793,44 @@ static int wait_newsize(struct Window *win, int ms)
     return 0;
 }
 
-static void test_resize(struct Window *win, GLAContext ctx, int *w, int *h)
+/* Resizes the window to an inner size and points the context at it */
+static int resize_to(struct Window *win, GLAContext ctx, int tw, int th, int *w, int *h)
 {
-    gj *t = test_begin("resize", "readback");
-    int nw = *w + 31, nh = *h + 17;
-    struct rgba a, e = { 255, 255, 0, 255 };
-    SizeWindow(win, 31, 17);
-    if (!wait_newsize(win, 3000))
+    int cw = win->Width - win->BorderLeft - win->BorderRight;
+    int ch = win->Height - win->BorderTop - win->BorderBottom;
+    if (tw != cw || th != ch)
     {
-        test_skip(t, "the window could not be made larger");
-        return;
+        SizeWindow(win, tw - cw, th - ch);
+        if (!wait_newsize(win, 3000))
+            return 0;
     }
-    nw = win->Width - win->BorderLeft - win->BorderRight;
-    nh = win->Height - win->BorderTop - win->BorderBottom;
+    *w = win->Width - win->BorderLeft - win->BorderRight;
+    *h = win->Height - win->BorderTop - win->BorderBottom;
     {
         struct TagItem tags[] =
         {
             { GLA_Window, (IPTR)win },
             { GLA_Left, win->BorderLeft }, { GLA_Top, win->BorderTop },
-            { GLA_Width, nw }, { GLA_Height, nh },
+            { GLA_Width, *w }, { GLA_Height, *h },
             { TAG_DONE, 0 }
         };
         glASetRast(ctx, tags);
     }
     glAMakeCurrent(ctx);
-    glViewport(0, 0, nw, nh);
+    glViewport(0, 0, *w, *h);
+    return 1;
+}
+
+static void test_resize(struct Window *win, GLAContext ctx, int *w, int *h)
+{
+    gj *t = test_begin("resize", "readback");
+    int nw, nh;
+    struct rgba a, e = { 255, 255, 0, 255 };
+    if (!resize_to(win, ctx, *w + 31, *h + 17, &nw, &nh))
+    {
+        test_skip(t, "the window could not be made larger");
+        return;
+    }
     clear(1, 1, 0);
     read_pixel(nw - 1, nh - 1, &a);
     gj_set(t, "size", gj_strf("%dx%d", nw, nh));
@@ -554,24 +844,254 @@ static void test_resize(struct Window *win, GLAContext ctx, int *w, int *h)
         test_end(t, 1, NULL);
     *w = nw;
     *h = nh;
+    /* a program shows a frame after a resize; the next tests start there */
+    glASwapBuffers(ctx);
+    glFinish();
 }
 
+/* Two resizes with no frame between them, as when a window is dragged
+   faster than the program draws. Checked twice: once with glDrawPixels as
+   the first call after the resizes, once with glClear first. */
+static void test_resize_twice(struct Window *win, GLAContext ctx, int *w, int *h)
+{
+    gj *t = test_begin("resize-twice", "readback");
+    int pass, nw = *w, nh = *h, bad = 0;
+    char d[160], first[240] = "";
+    for (pass = 0; pass < 2; pass++)
+    {
+        struct pstat ps;
+        unsigned char *buf;
+        int base_w = nw, base_h = nh;
+        if (!resize_to(win, ctx, base_w + 20, base_h + 10, &nw, &nh) ||
+            !resize_to(win, ctx, base_w + 37, base_h + 21, &nw, &nh))
+        {
+            test_skip(t, "the window could not be resized");
+            *w = nw;
+            *h = nh;
+            return;
+        }
+        if (pass == 1)
+            clear(0, 0, 0);
+        draw_pattern(nw, nh, pass);
+        glFinish();
+        if (!(buf = malloc((size_t)nw * nh * 4)))
+            break;
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, nw, nh, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        check_pattern(buf, nw, nh, 1, pass, 2, &ps);
+        free(buf);
+        describe_pattern(d, sizeof(d), &ps);
+        gj_set_str(t, pass ? "with_clear_first" : "with_drawpixels_first", d);
+        if (ps.bad)
+        {
+            bad |= 1 << pass;
+            if (!first[0])
+                snprintf(first, sizeof(first), "%s at %dx%d: %s", pass ? "glClear first" : "glDrawPixels first",
+                         nw, nh, d);
+        }
+        glASwapBuffers(ctx);
+        glFinish();
+        /* back to the size before, with a frame */
+        resize_to(win, ctx, base_w, base_h, &nw, &nh);
+        clear(0, 0, 0);
+        glASwapBuffers(ctx);
+        glFinish();
+    }
+    *w = nw;
+    *h = nh;
+    if (bad == 1)
+        test_end(t, 0, "after two resizes with no frame between, the first glDrawPixels went to a buffer of the "
+                 "old size (%s). With glClear first the frame was right", first);
+    else if (bad)
+        test_end(t, 0, "after two resizes with no frame between: %s", first);
+    else
+        test_end(t, 1, NULL);
+}
+
+/* Grow and shrink several times; after each step the GL buffer and the
+   window must show the new frame at the new size, without shifted rows or
+   parts of the previous frame. */
+static void test_resize_cycles(struct Window *win, GLAContext ctx, int *w, int *h)
+{
+    static const int sizes[][2] = { { 136, 88 }, { 111, 73 }, { 171, 109 }, { 96, 64 }, { 109, 71 }, { 150, 120 },
+                                    { 96, 64 } };
+    gj *t = test_begin("resize-cycles", "presentation"), *steps = gj_set_arr(t, "steps");
+    const char *why = window_unreadable(win);
+    int tol = GetBitMapAttr(win->RPort->BitMap, BMA_DEPTH) <= 16 ? 8 : 3;
+    int i, nw = *w, nh = *h, gl_bad = 0, win_bad = 0, inconclusive = 0;
+    char first[240] = "", d[160];
+    for (i = 0; i < (int)(sizeof(sizes) / sizeof(sizes[0])); i++)
+    {
+        gj *st = gj_push(steps, gj_obj());
+        struct pstat ps;
+        struct sostate so;
+        unsigned char *buf;
+        jlog("STEP resize-cycles %d to %dx%d", i + 1, sizes[i][0], sizes[i][1]);
+        if (!resize_to(win, ctx, sizes[i][0], sizes[i][1], &nw, &nh))
+        {
+            gj_set_str(st, "size", "not resized");
+            if (!first[0])
+                snprintf(first, sizeof(first), "step %d: the window could not be resized", i + 1);
+            win_bad++;
+            break;
+        }
+        gj_set(st, "size", gj_strf("%dx%d", nw, nh));
+        draw_pattern(nw, nh, i);
+        glFinish();
+        if ((buf = malloc((size_t)nw * nh * 4)))
+        {
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, nw, nh, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+            glPixelStorei(GL_PACK_ALIGNMENT, 4);
+            check_pattern(buf, nw, nh, 1, i, 2, &ps);
+            free(buf);
+            describe_pattern(d, sizeof(d), &ps);
+            gj_set_str(st, "gl", d);
+            if (ps.bad)
+            {
+                gl_bad++;
+                if (!first[0])
+                    snprintf(first, sizeof(first), "step %d (%dx%d), OpenGL buffer: %s", i + 1, nw, nh, d);
+            }
+        }
+        glASwapBuffers(ctx);
+        glFinish();
+        Delay(3);
+        so = read_scanout(win, gj_set_obj(st, "scanout"));
+        if (why)
+            gj_set_str(st, "window", why);
+        else if (so.on_plane)
+        {
+            gj_set_str(st, "window", "hardware plane, not readable");
+            inconclusive++;
+        }
+        else if ((buf = read_window(win, nw, nh)))
+        {
+            check_pattern(buf, nw, nh, 0, i, tol, &ps);
+            free(buf);
+            describe_pattern(d, sizeof(d), &ps);
+            gj_set_str(st, "window", d);
+            if (ps.bad)
+            {
+                win_bad++;
+                if (!first[0])
+                    snprintf(first, sizeof(first), "step %d (%dx%d), window: %s", i + 1, nw, nh, d);
+            }
+        }
+    }
+    *w = nw;
+    *h = nh;
+    if (gl_bad || win_bad)
+        test_end(t, 0, "%s", first);
+    else if (inconclusive)
+        test_inconclusive(t, "the OpenGL buffer was right after every resize; the window is on a hardware plane and "
+                          "cannot be read");
+    else if (why)
+        test_end(t, 1, "the OpenGL buffer was right after every resize; the window was not read (%s)", why);
+    else
+        test_end(t, 1, "%d resizes, buffer and window right each time", i);
+}
+
+/* Six different frames in a row: after each swap the window must show
+   that frame, not the one before it */
+static void test_frame_sequence(struct Window *win, GLAContext ctx, int w, int h)
+{
+    gj *t = test_begin("frame-sequence", "presentation");
+    const char *why = window_unreadable(win);
+    int tol, k, current = 0, late = 0, other = 0;
+    char first[200] = "", d[160];
+    struct sostate so;
+    if (why)
+    {
+        test_skip(t, why);
+        return;
+    }
+    tol = GetBitMapAttr(win->RPort->BitMap, BMA_DEPTH) <= 16 ? 8 : 3;
+    so = read_scanout(win, gj_set_obj(t, "scanout"));
+    if (so.on_plane)
+    {
+        test_inconclusive(t, plane_note);
+        return;
+    }
+    for (k = 0; k < 6; k++)
+    {
+        struct pstat ps;
+        unsigned char *buf;
+        draw_pattern(w, h, k);
+        glASwapBuffers(ctx);
+        glFinish();
+        Delay(3);
+        if (!(buf = read_window(win, w, h)))
+            break;
+        check_pattern(buf, w, h, 0, k, tol, &ps);
+        free(buf);
+        if (!ps.bad)
+            current++;
+        else if (ps.stale * 2 > ps.total)
+            late++;
+        else
+        {
+            other++;
+            if (!first[0])
+            {
+                describe_pattern(d, sizeof(d), &ps);
+                snprintf(first, sizeof(first), "frame %d: %s", k + 1, d);
+            }
+        }
+    }
+    gj_set_int(t, "frames", k);
+    gj_set_int(t, "shown_on_time", current);
+    gj_set_int(t, "shown_one_frame_late", late);
+    gj_set_int(t, "wrong", other);
+    if (late && !other)
+        test_end(t, 0, "the window showed the previous frame after %d of %d swaps", late, k);
+    else if (other)
+        test_end(t, 0, "%s", first);
+    else
+        test_end(t, 1, "%d frames, each shown after its swap", k);
+}
+
+static int cmp_ll(const void *a, const void *b)
+{
+    long long x = *(const long long *)a, y = *(const long long *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Clear and swap, each frame finished before the next: time per frame in
+   microseconds, so fast frames do not round to 0 */
 static void test_frames(GLAContext ctx, int w, int h)
 {
+    enum { N = 60 };
     gj *t = test_begin("frame-time", "presentation");
-    long t0, t1;
+    long long us[N], sorted[N], prev, sum = 0;
     int i;
     (void)w; (void)h;
-    t0 = now_ms();
-    for (i = 0; i < 20; i++)
+    clear(0.2f, 0.3f, 0.5f);
+    glASwapBuffers(ctx);
+    glFinish();
+    prev = now_us();
+    for (i = 0; i < N; i++)
     {
+        long long now;
         clear((i & 1) ? 0.2f : 0.4f, 0.3f, 0.5f);
         glASwapBuffers(ctx);
+        glFinish();
+        now = now_us();
+        us[i] = now - prev;
+        prev = now;
+        sum += us[i];
     }
-    glFinish();
-    t1 = now_ms();
-    gj_set_int(t, "ms_per_frame", (t1 - t0) / 20);
-    test_end(t, 1, "%ld ms per frame (clear and swap, 20 frames)", (t1 - t0) / 20);
+    memcpy(sorted, us, sizeof(us));
+    qsort(sorted, N, sizeof(sorted[0]), cmp_ll);
+    gj_set_int(t, "frames", N);
+    gj_set(t, "frame_ms_avg", gj_real(sum / 1000.0 / N, 2));
+    gj_set(t, "frame_ms_min", gj_real(sorted[0] / 1000.0, 2));
+    gj_set(t, "frame_ms_max", gj_real(sorted[N - 1] / 1000.0, 2));
+    gj_set(t, "frame_ms_p95", gj_real(sorted[(N * 95) / 100 - 1] / 1000.0, 2));
+    gj_set_int(t, "ms_per_frame", (sum / N + 500) / 1000);
+    test_end(t, 1, "%.2f ms per frame on average (min %.2f, max %.2f, 95%% under %.2f), clear and swap, %d frames",
+             sum / 1000.0 / N, sorted[0] / 1000.0, sorted[N - 1] / 1000.0, sorted[(N * 95) / 100 - 1] / 1000.0, N);
 }
 
 /*** Main *******************************************************************/
@@ -594,8 +1114,8 @@ static int count_words(const char *s)
 
 int main(void)
 {
-    static const char template_[] = "RESULT/K/A,JOURNAL/K/A,INJECT/K";
-    IPTR args[3] = { 0, 0, 0 };
+    static const char template_[] = "RESULT/K/A,JOURNAL/K/A,SCANOUT/K,INJECT/K";
+    IPTR args[4] = { 0, 0, 0, 0 };
     struct RDArgs *rd;
     struct Screen *scr = NULL;
     struct Window *win = NULL;
@@ -611,23 +1131,26 @@ int main(void)
     }
     result_path = (const char *)args[0];
     journal = Open((CONST_STRPTR)args[1], MODE_NEWFILE);
-    if (args[2] && !strcmp((const char *)args[2], "swap"))
+    if (args[3] && !strcmp((const char *)args[3], "swap"))
         inject_swap = 1;
 
     result = gj_obj();
     gj_put(result, "status", gj_str( "running"));
-    gj_set_str(result, "tool", "GPUInfoProbe 0.1");
+    gj_set_str(result, "tool", "GPUInfoProbe 0.2");
     gj_set_str(result, "scope", "this test's own OpenGL context in a small window on the default public "
                "screen; not the context of the program the report is about");
     if (inject_swap)
         gj_put(result, "injected", gj_str( "red and blue exchanged in every readback (test of GPUInfo itself)"));
     tests = gj_arr();
     gj_set(result, "tests", tests);
-    jlog("START GPUInfoProbe 0.1");
+    jlog("START GPUInfoProbe 0.2");
+    /* before gl.library: Mesa reads the switches when it makes a context */
+    apply_mode((const char *)args[2], result);
+    jlog("INFO mode %s", gj_get_s(result, "mode"));
     save_result();
 
     jlog("STEP open gl.library");
-    if (args[2] && !strcmp((const char *)args[2], "nocontext"))
+    if (args[3] && !strcmp((const char *)args[3], "nocontext"))
     {
         gj_put(result, "injected", gj_str( "no context (test of GPUInfo itself)"));
         gj_put(result, "status", gj_str( "no_context"));
@@ -642,6 +1165,9 @@ int main(void)
     }
     gj_set(result, "gl_library", gj_strf("%u.%u", (unsigned)GLBase->lib_Version, (unsigned)GLBase->lib_Revision));
     CyberGfxBase = OpenLibrary((CONST_STRPTR)"cybergraphics.library", 0);
+#ifdef GI_ABI_V1
+    GalliumBase = OpenLibrary((CONST_STRPTR)"gallium.library", 0);
+#endif
 
     jlog("STEP lock the default public screen");
     if (!(scr = LockPubScreen(NULL)))
@@ -667,6 +1193,7 @@ int main(void)
                          WA_Left, 16, WA_Top, scr->BarHeight + 16,
                          WA_InnerWidth, WIN_W, WA_InnerHeight, WIN_H,
                          WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_SizeGadget, FALSE,
+                         WA_MinWidth, 32, WA_MinHeight, 24, WA_MaxWidth, ~0, WA_MaxHeight, ~0,
                          WA_Activate, FALSE, WA_SmartRefresh, TRUE, WA_GimmeZeroZero, FALSE,
                          WA_NoCareRefresh, TRUE, WA_IDCMP, IDCMP_NEWSIZE,
                          TAG_DONE);
@@ -736,7 +1263,11 @@ int main(void)
     test_texture(w, h, 1);
     test_presentation(win, ctx, w, h);
     test_resize(win, ctx, &w, &h);
+    test_resize_twice(win, ctx, &w, &h);
+    test_resize_cycles(win, ctx, &w, &h);
+    test_frame_sequence(win, ctx, w, h);
     test_frames(ctx, w, h);
+    read_scanout(win, gj_put(result, "scanout_at_end", gj_obj()));
 
     gj_put(result, "status", gj_str( failures ? "fail" : "pass"));
     if (first_failure[0])
@@ -755,6 +1286,10 @@ done:
     save_result();
     if (CyberGfxBase)
         CloseLibrary(CyberGfxBase);
+#ifdef GI_ABI_V1
+    if (GalliumBase)
+        CloseLibrary(GalliumBase);
+#endif
     if (GLBase)
         CloseLibrary(GLBase);
     jlog("END %d", rc);

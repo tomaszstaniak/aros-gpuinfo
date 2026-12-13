@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /*** Units ******************************************************************/
 
@@ -401,6 +402,283 @@ static void check_probe(const gj *r, gj *w)
              nz(gj_get_s(p, "first_failure"), "no reason given"));
 }
 
+/*** Presentation modes and their comparison ********************************/
+
+static const char *const mode_keys[GI_MODE_COUNT] = { "system", "scanout3", "scanout2", "off" };
+static const char *const mode_labels[GI_MODE_COUNT] = { "Current settings", "Scan-out (3 buffers)",
+                                                         "Scan-out (2 buffers)", "Scan-out off" };
+
+const char *gi_mode_key(int mode)
+{
+    return (mode >= 0 && mode < GI_MODE_COUNT) ? mode_keys[mode] : mode_keys[0];
+}
+
+const char *gi_mode_label(int mode)
+{
+    return (mode >= 0 && mode < GI_MODE_COUNT) ? mode_labels[mode] : mode_labels[0];
+}
+
+int gi_mode_from_key(const char *k)
+{
+    int i;
+    if (!k)
+        return -1;
+    for (i = 0; i < GI_MODE_COUNT; i++)
+        if (!strcasecmp(k, mode_keys[i]))
+            return i;
+    if (!strcmp(k, "3"))
+        return GI_MODE_SCANOUT3;
+    if (!strcmp(k, "2"))
+        return GI_MODE_SCANOUT2;
+    return -1;
+}
+
+static int mode_of_run(const gj *run)
+{
+    int m = gi_mode_from_key(gj_get_s(run, "mode"));
+    return m < 0 ? GI_MODE_SYSTEM : m;
+}
+
+static const gj *find_test_named(const gj *run, const char *name)
+{
+    const gj *t, *tests = gj_get(run, "tests");
+    for (t = tests ? tests->first : NULL; t; t = t->next)
+        if (gj_get_s(t, "name") && !strcmp(gj_get_s(t, "name"), name))
+            return t;
+    return NULL;
+}
+
+/* Time per frame in hundredths of a millisecond, -1 when unknown */
+static long frame_centi_ms(const gj *run)
+{
+    const gj *t = find_test_named(run, "frame-time"), *v;
+    long long ms;
+    if (!t)
+        return -1;
+    v = gj_get(t, "frame_ms_avg");
+    if (v && (v->type == GJ_REAL || v->type == GJ_STR) && v->s)
+        return (long)(atof(v->s) * 100.0 + 0.5);
+    if (v && v->type == GJ_INT)
+        return (long)(v->i * 100);
+    if (gj_get_i(t, "ms_per_frame", &ms))
+        return (long)(ms * 100);
+    return -1;
+}
+
+int gi_modes_worth_running(const gj *r, char *why, size_t len)
+{
+    const gj *p = gj_get(r, "probe"), *so;
+    const char *st = gj_get_s(p, "status"), *q, *sysv;
+    if (!p || !st)
+    {
+        snprintf(why, len, "the test in the current settings has not run");
+        return 0;
+    }
+    if (!strcmp(st, "no_context") || !strcmp(st, "incomplete"))
+    {
+        snprintf(why, len, "the test in the current settings %s", !strcmp(st, "no_context") ?
+                 "got no OpenGL context" : "did not finish");
+        return 0;
+    }
+    so = gj_get(p, "scanout");
+    q = gj_get_s(so, "query");
+    if (!q || strcmp(q, "ok"))
+    {
+        snprintf(why, len, "this system cannot tell whether scan-out is used (%s), so the modes cannot be told apart",
+                 q ? q : "not reported");
+        return 0;
+    }
+    if (gj_is_true(gj_get(so, "active")))
+        return 1;
+    sysv = gj_sval(gj_path(p, "env_system.MESA3DGL_NOSCANOUT"));
+    if (sysv && *sysv)
+        return 1;
+    snprintf(why, len, "scan-out was not used for the test window: the screen's driver does not offer it here. "
+             "The other modes would give the same result");
+    return 0;
+}
+
+struct runinfo
+{
+    const gj *run;
+    int mode, done, render_ok, win_fail, win_inconclusive, scanout, plane;
+    long frame;
+    char fail_test[40];
+};
+
+static void run_info(const gj *run, struct runinfo *ri)
+{
+    static const char *const win_tests[] = { "presentation", "resize-cycles", "frame-sequence", NULL };
+    const char *st = gj_get_s(run, "status");
+    const gj *t, *tests = gj_get(run, "tests");
+    int i;
+    memset(ri, 0, sizeof(*ri));
+    ri->run = run;
+    ri->mode = mode_of_run(run);
+    ri->done = st && (!strcmp(st, "pass") || !strcmp(st, "fail"));
+    ri->render_ok = ri->done;
+    for (t = tests ? tests->first : NULL; t; t = t->next)
+    {
+        const char *res = gj_get_s(t, "result"), *stage = gj_get_s(t, "stage");
+        if (stage && !strcmp(stage, "readback") && res && !strcmp(res, "fail"))
+            ri->render_ok = 0;
+    }
+    for (i = 0; win_tests[i]; i++)
+    {
+        const char *res = gj_get_s(find_test_named(run, win_tests[i]), "result");
+        if (res && !strcmp(res, "fail"))
+        {
+            if (!ri->win_fail)
+                snprintf(ri->fail_test, sizeof(ri->fail_test), "%s", win_tests[i]);
+            ri->win_fail = 1;
+        }
+        else if (res && !strcmp(res, "inconclusive"))
+            ri->win_inconclusive = 1;
+    }
+    ri->scanout = gj_is_true(gj_path(run, "scanout.active"));
+    ri->plane = gj_is_true(gj_path(run, "scanout.on_plane"));
+    ri->frame = frame_centi_ms(run);
+}
+
+static void modes_list(char *out, size_t n, const struct runinfo *ri, int count, int (*pick)(const struct runinfo *))
+{
+    int i;
+    out[0] = 0;
+    for (i = 0; i < count; i++)
+    {
+        size_t l = strlen(out);
+        if (!pick(&ri[i]))
+            continue;
+        snprintf(out + l, n - l, "%s%s", l ? ", " : "", gi_mode_label(ri[i].mode));
+    }
+}
+
+static int pick_scan_fail(const struct runinfo *r) { return r->done && r->scanout && r->win_fail; }
+static int pick_scan_pass(const struct runinfo *r) { return r->done && r->scanout && !r->win_fail && !r->win_inconclusive; }
+static int pick_done(const struct runinfo *r) { return !r->done; }
+
+static void diag(gj *d, gj *w, const char *code, const char *sev, const char *fmt, ...)
+    __attribute__((format(printf, 5, 6)));
+
+static void diag(gj *d, gj *w, const char *code, const char *sev, const char *fmt, ...)
+{
+    char msg[600];
+    va_list ap;
+    gj *x = gj_push(d, gj_obj());
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    gj_set_str(x, "code", code);
+    gj_set_str(x, "severity", sev);
+    gj_set_str(x, "text", msg);
+    if (w && strcmp(sev, "info"))
+        warn(w, code, sev, "probe", "%s", msg);
+}
+
+/* report["render_diagnosis"]: what the runs in the different modes say
+   together. Rebuilt on every analysis. */
+static void diagnose(gj *r, gj *w)
+{
+    struct runinfo ri[1 + 8];
+    const gj *p = gj_get(r, "probe"), *modes = gj_get(r, "probe_modes"), *x;
+    gj *d;
+    int n = 0, i, plain_done = 0, plain_fail = 0, scan_done = 0, scan_fail = 0, scan_inconc = 0, render_bad = 0,
+        render_runs = 0;
+    char list[300], list2[300];
+    if (!p && !modes)
+        return;
+    d = gj_arr();
+    if (p)
+        run_info(p, &ri[n++]);
+    for (x = modes ? modes->first : NULL; x && n < (int)(sizeof(ri) / sizeof(ri[0])); x = x->next)
+        run_info(x, &ri[n++]);
+    for (i = 0; i < n; i++)
+    {
+        if (!ri[i].done)
+            continue;
+        render_runs++;
+        if (!ri[i].render_ok)
+            render_bad++;
+        if (ri[i].scanout)
+        {
+            scan_done++;
+            scan_fail += ri[i].win_fail;
+            scan_inconc += ri[i].win_inconclusive && !ri[i].win_fail;
+        }
+        else
+        {
+            plain_done++;
+            plain_fail += ri[i].win_fail;
+        }
+    }
+
+    if (n == 1)
+    {
+        if (ri[0].done && ri[0].plane && ri[0].win_inconclusive)
+            diag(d, NULL, "PRESENTATION_ON_PLANE", "info",
+                 "The test window was shown by a hardware plane (scan-out). GPUInfo cannot read that picture, so "
+                 "the window checks are inconclusive. Compare the modes in OpenGL diagnostics.");
+        goto store;
+    }
+
+    modes_list(list, sizeof(list), ri, n, pick_done);
+    if (list[0])
+        diag(d, NULL, "MODE_RUN_INCOMPLETE", "info", "Not finished: %s. Those runs are left out below.", list);
+    if (!render_runs)
+        goto store;
+
+    if (render_bad == render_runs)
+        diag(d, w, "RENDERING_WRONG_ALL_MODES", "warning",
+             "Rendering is wrong in every mode, also without scan-out. The fault is in the renderer (Mesa or the "
+             "driver), not in how the picture reaches the screen.");
+    else if (render_bad)
+        diag(d, w, "RENDERING_DIFFERS_BY_MODE", "warning",
+             "OpenGL read back wrong pixels in some modes only. See the render test section for the modes.");
+
+    if (!scan_done)
+        diag(d, NULL, "SCANOUT_NOT_USED", "info",
+             "Scan-out was not used in any mode. The modes cannot differ on this screen.");
+    else if (scan_fail && plain_done && !plain_fail)
+    {
+        modes_list(list, sizeof(list), ri, n, pick_scan_fail);
+        modes_list(list2, sizeof(list2), ri, n, pick_scan_pass);
+        diag(d, w, "SCANOUT_SUSPECTED", "warning",
+             "The window shows wrong pictures only with scan-out on (%s). Without scan-out it is right. "
+             "Workaround: start the program with scan-out off (OpenGL diagnostics, Start program).%s%s%s",
+             list, list2[0] ? " Passed with scan-out: " : "", list2, list2[0] ? "." : "");
+    }
+    else if (plain_fail)
+        diag(d, w, "WINDOW_WRONG_WITHOUT_SCANOUT", "warning",
+             "The window shows wrong pictures also without scan-out. The fault is between OpenGL and the window "
+             "(the copy to the screen), not in scan-out.");
+    else if (scan_inconc && plain_done)
+        diag(d, NULL, "SCANOUT_UNVERIFIED", "info",
+             "With scan-out the picture is on a hardware plane and GPUInfo cannot read it. Without scan-out the "
+             "window is right. If a program shows faults only with scan-out on, start it with scan-out off.");
+    else if (!render_bad)
+        diag(d, NULL, "ALL_MODES_PASS", "info", "All tested modes passed.");
+
+    {
+        char t[400];
+        t[0] = 0;
+        for (i = 0; i < n; i++)
+        {
+            size_t l = strlen(t);
+            if (ri[i].frame < 0)
+                continue;
+            snprintf(t + l, sizeof(t) - l, "%s%s %ld.%02ld ms", l ? ", " : "", gi_mode_label(ri[i].mode),
+                     ri[i].frame / 100, ri[i].frame % 100);
+        }
+        if (t[0])
+            diag(d, NULL, "FRAME_TIMES", "info", "Time per frame: %s.", t);
+    }
+store:
+    if (d->count)
+        gj_set(r, "render_diagnosis", d);
+    else
+        gj_free(d);
+}
+
 /*** The summary ************************************************************/
 
 static void summary(gj *r, gj *sum)
@@ -470,6 +748,15 @@ static void summary(gj *r, gj *sum)
     }
     else
         gj_push(sum, gj_str("Render test: not run (passive report)"));
+    {
+        const gj *d = gj_get(r, "render_diagnosis"), *x;
+        for (x = d ? d->first : NULL; x; x = x->next)
+        {
+            const char *c = gj_get_s(x, "code");
+            if (c && strcmp(c, "FRAME_TIMES") && strcmp(c, "MODE_RUN_INCOMPLETE"))
+                gj_push(sum, gj_str(nz(gj_get_s(x, "text"), "?")));
+        }
+    }
 }
 
 void gi_analyse(gj *r)
@@ -479,9 +766,11 @@ void gi_analyse(gj *r)
         return;
     drop_member(r, "summary");
     drop_member(r, "warnings");
+    drop_member(r, "render_diagnosis");
     s = gj_arr();
     w = gj_arr();
     check_probe(r, w);
+    diagnose(r, w);
     check_virgl(r, w);
     check_sensors(r, w);
     check_components(r, w);

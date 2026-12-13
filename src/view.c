@@ -458,39 +458,109 @@ static void sec_virgl(const gj *r, struct out *o)
         row(o, 1, 1, "Driver counters", NULL, "not provided (no virgl.hidd with counters in this system)");
 }
 
+static int result_severity(const char *res)
+{
+    if (res && !strcmp(res, "pass"))
+        return 0;
+    if (res && (!strcmp(res, "skip") || !strcmp(res, "inconclusive")))
+        return 1;
+    return 2;
+}
+
+static void probe_scanout(const gj *p, struct out *o, int level)
+{
+    const gj *so = gj_get(p, "scanout");
+    const char *q = gj_get_s(so, "query");
+    long long b = 0;
+    if (!so)
+        return;
+    if (!q || strcmp(q, "ok"))
+        row(o, level, 0, "Scan-out", "gallium.library", "unknown: %s", nz(q, "not reported"));
+    else if (!gj_is_true(gj_get(so, "active")))
+        row(o, level, 0, "Scan-out", "gallium.library", "not used for the test window");
+    else
+    {
+        gj_get_i(so, "buffers", &b);
+        row(o, level, 0, "Scan-out", "gallium.library", "used, %lld buffers, %s", b,
+            gj_is_true(gj_get(so, "on_plane")) ? "on a hardware plane" : "composited (copied to the screen)");
+    }
+}
+
+static void probe_env(const gj *p, struct out *o, int level)
+{
+    const gj *req = gj_get(p, "env_set_for_test"), *x;
+    char buf[200];
+    size_t l = 0;
+    buf[0] = 0;
+    for (x = req ? req->first : NULL; x; x = x->next)
+    {
+        snprintf(buf + l, sizeof(buf) - l, "%s%s=\"%s\"", l ? ", " : "", x->key ? x->key : "?", nz(gj_sval(x), ""));
+        l = strlen(buf);
+    }
+    if (buf[0])
+        row(o, level, 0, "Set for this test", "local variables of the test process", "%s", buf);
+}
+
+static void probe_tests(const gj *p, struct out *o, int level)
+{
+    const gj *tests = gj_get(p, "tests"), *x;
+    for (x = tests ? tests->first : NULL; x; x = x->next)
+    {
+        const char *res = gj_get_s(x, "result");
+        row(o, level, result_severity(res), nz(gj_get_s(x, "name"), "?"), gj_get_s(x, "stage"), "%s%s%s", nz(res, "?"),
+            gj_get_s(x, "detail") ? ": " : "", nz(gj_get_s(x, "detail"), ""));
+    }
+}
+
 static void sec_probe(const gj *r, struct out *o)
 {
-    const gj *p = gj_get(r, "probe"), *x, *tests, *steps;
-    if (!p)
+    const gj *p = gj_get(r, "probe"), *x, *steps, *modes = gj_get(r, "probe_modes"), *d = gj_get(r, "render_diagnosis");
+    if (!p && !modes)
     {
         row(o, 1, 0, "Render test", NULL, "not run; the report is passive");
         return;
     }
-    srow(o, 1, p, "status", "Result", NULL);
-    srow(o, 1, p, "first_failure", "First failure", NULL);
-    srow(o, 1, p, "scope", "Scope", NULL);
-    srow(o, 1, p, "vendor", "GL_VENDOR", "this test's context");
-    srow(o, 1, p, "renderer", "GL_RENDERER", "this test's context");
-    srow(o, 1, p, "version", "GL_VERSION", "this test's context");
-    srow(o, 1, p, "glsl", "GLSL", NULL);
-    srow(o, 1, p, "extensions", "Extensions", "count");
-    srow(o, 1, p, "max_texture_size", "Max texture size", NULL);
-    srow(o, 1, p, "max_viewport", "Max viewport", NULL);
-    srow(o, 1, p, "screen", "Screen", NULL);
-    srow(o, 1, p, "context_ms", "Context creation", "milliseconds");
-    srow(o, 1, p, "virgl_status_after", "VirGL-Status after", "written by the driver for this test");
-    tests = gj_get(p, "tests");
-    for (x = tests ? tests->first : NULL; x; x = x->next)
+    if (d && d->count)
     {
-        const char *res = gj_get_s(x, "result");
-        int sev = res && !strcmp(res, "pass") ? 0 : res && !strcmp(res, "skip") ? 1 : 2;
-        row(o, 1, sev, nz(gj_get_s(x, "name"), "?"), gj_get_s(x, "stage"), "%s%s%s", nz(res, "?"),
-            gj_get_s(x, "detail") ? ": " : "", nz(gj_get_s(x, "detail"), ""));
+        row(o, 0, 0, "Diagnosis", NULL, "%s", modes ? "from the runs in different modes" : "");
+        for (x = d->first; x; x = x->next)
+        {
+            const char *sev = gj_get_s(x, "severity");
+            row(o, 1, sev && !strcmp(sev, "warning") ? 2 : 0, nz(gj_get_s(x, "code"), "?"), NULL, "%s",
+                nz(gj_get_s(x, "text"), ""));
+        }
     }
-    steps = gj_get(p, "journal");
-    if (steps && steps->count)
-        row(o, 1, 0, "Journal", "steps logged before they ran", "%lu lines, last \"%s\"", (unsigned long)steps->count,
-            nz(gj_sval(steps->last), "?"));
+    if (p)
+    {
+        row(o, 0, 0, "Current settings", NULL, "%s", nz(gj_get_s(p, "status"), "?"));
+        srow(o, 1, p, "first_failure", "First failure", NULL);
+        srow(o, 1, p, "scope", "Scope", NULL);
+        srow(o, 1, p, "vendor", "GL_VENDOR", "this test's context");
+        srow(o, 1, p, "renderer", "GL_RENDERER", "this test's context");
+        srow(o, 1, p, "version", "GL_VERSION", "this test's context");
+        srow(o, 1, p, "glsl", "GLSL", NULL);
+        srow(o, 1, p, "extensions", "Extensions", "count");
+        srow(o, 1, p, "max_texture_size", "Max texture size", NULL);
+        srow(o, 1, p, "max_viewport", "Max viewport", NULL);
+        srow(o, 1, p, "screen", "Screen", NULL);
+        srow(o, 1, p, "context_ms", "Context creation", "milliseconds");
+        probe_scanout(p, o, 1);
+        srow(o, 1, p, "virgl_status_after", "VirGL-Status after", "written by the driver for this test");
+        probe_tests(p, o, 1);
+        steps = gj_get(p, "journal");
+        if (steps && steps->count)
+            row(o, 1, 0, "Journal", "steps logged before they ran", "%lu lines, last \"%s\"",
+                (unsigned long)steps->count, nz(gj_sval(steps->last), "?"));
+    }
+    for (x = modes ? modes->first : NULL; x; x = x->next)
+    {
+        int m = gi_mode_from_key(gj_get_s(x, "mode"));
+        row(o, 0, 0, gi_mode_label(m < 0 ? GI_MODE_SYSTEM : m), NULL, "%s", nz(gj_get_s(x, "status"), "?"));
+        srow(o, 1, x, "first_failure", "First failure", NULL);
+        probe_env(x, o, 1);
+        probe_scanout(x, o, 1);
+        probe_tests(x, o, 1);
+    }
 }
 
 static void sec_components(const gj *r, struct out *o)

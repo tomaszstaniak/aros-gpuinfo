@@ -9,6 +9,14 @@
  *   GPUInfo APP=... SYMPTOM=... STEPS=... WINDOW|FULLSCREEN
  *   GPUInfo PROBE [REPORT=...]       passive report saved first, then the
  *                                    render test in its own process
+ *   GPUInfo PROBE SCANOUT=OFF        the render test with scan-out off
+ *                                    (SYSTEM, 3, 2 or OFF)
+ *   GPUInfo ALLMODES                 the render test in the current settings,
+ *                                    then with scan-out 3, 2 and off when
+ *                                    that can show a difference
+ *   GPUInfo START=<program> [ARGS=...] [SCANOUT=OFF]
+ *                                    starts a program with that setting;
+ *                                    only that program sees it
  *   GPUInfo COMPARE=good.json WITH=bad.json
  *   GPUInfo GUI [OPEN=report.json]   the window from a Shell
  *
@@ -19,6 +27,7 @@
 #include "gpuinfo.h"
 #include "probe_run.h"
 #include "gui.h"
+#include "launch.h"
 
 #include <proto/icon.h>
 #include <workbench/startup.h>
@@ -27,7 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-const char version_tag[] = "$VER: GPUInfo 0.1 (13.12.2026)";
+const char version_tag[] = "$VER: GPUInfo 0.2 (14.12.2026)";
 
 struct Library *OOPBase;
 struct Library *CyberGfxBase;
@@ -35,12 +44,14 @@ struct Library *CyberGfxBase;
 enum
 {
     A_JSON, A_REPORT, A_APP, A_APPVERSION, A_SYMPTOM, A_STEPS, A_WINDOW, A_FULLSCREEN,
-    A_PROBE, A_PROBETIMEOUT, A_COMPARE, A_WITH, A_OPEN, A_GUI, A_QUIET, A_ENTRY, A_DONEFILE, A_COUNT
+    A_PROBE, A_PROBETIMEOUT, A_SCANOUT, A_ALLMODES, A_START, A_ARGS, A_COMPARE, A_WITH, A_OPEN, A_GUI, A_QUIET,
+    A_ENTRY, A_DONEFILE, A_COUNT
 };
 
 static const char template_[] =
     "JSON/S,REPORT/K,APP=APPLICATION/K,APPVERSION/K,SYMPTOM/K,STEPS/K,WINDOW/S,FULLSCREEN/S,"
-    "PROBE/S,PROBETIMEOUT/K/N,COMPARE/K,WITH/K,OPEN/K,GUI/S,QUIET/S,ENTRY/K,DONEFILE/K";
+    "PROBE/S,PROBETIMEOUT/K/N,SCANOUT/K,ALLMODES/S,START/K,ARGS/K,COMPARE/K,WITH/K,OPEN/K,GUI/S,QUIET/S,ENTRY/K,"
+    "DONEFILE/K";
 
 static void fill_incident(struct gi_incident *inc, IPTR *a)
 {
@@ -123,7 +134,20 @@ static int run_compare(IPTR *a)
     return rc;
 }
 
-static int run_shell(IPTR *a)
+static int run_start(IPTR *a, int mode)
+{
+    char msg[400];
+    if (!gi_launch((const char *)a[A_START], (const char *)a[A_ARGS], mode, msg, sizeof(msg)))
+    {
+        fprintf(stderr, "GPUInfo: %s\n", msg);
+        return RETURN_ERROR;
+    }
+    if (!a[A_QUIET])
+        printf("GPUInfo: %s\n", msg);
+    return RETURN_OK;
+}
+
+static int run_shell(IPTR *a, int mode)
 {
     struct gi_options opts;
     gj *r;
@@ -142,10 +166,10 @@ static int run_shell(IPTR *a)
         return RETURN_FAIL;
     }
 
-    if (a[A_PROBE])
+    if (a[A_PROBE] || a[A_ALLMODES])
     {
         char err[240], saved[300];
-        long timeout = a[A_PROBETIMEOUT] ? *(LONG *)a[A_PROBETIMEOUT] : 60;
+        long timeout = a[A_PROBETIMEOUT] ? *(LONG *)a[A_PROBETIMEOUT] : 90;
         /* The passive report goes to disk before anything opens OpenGL */
         if (!(out = gj_to_string(r, 2, &len)))
             return RETURN_FAIL;
@@ -167,8 +191,29 @@ static int run_shell(IPTR *a)
         free(out);
         if (!a[A_QUIET])
             printf("GPUInfo: passive report saved to %s; starting the render test (up to %ld s)\n", saved, timeout);
-        if (!gi_probe_run(r, timeout, NULL, NULL, err, sizeof(err)))
+        if (!gi_probe_run(r, timeout, a[A_ALLMODES] ? GI_MODE_SYSTEM : mode, NULL, NULL, err, sizeof(err)))
             fprintf(stderr, "GPUInfo: render test: %s\n", err);
+        else if (a[A_ALLMODES])
+        {
+            char why[300];
+            int m;
+            if (gi_modes_worth_running(r, why, sizeof(why)))
+            {
+                for (m = GI_MODE_SCANOUT3; m < GI_MODE_COUNT; m++)
+                {
+                    if (!a[A_QUIET])
+                        printf("GPUInfo: render test, %s\n", gi_mode_label(m));
+                    if (!gi_probe_run(r, timeout, m, NULL, NULL, err, sizeof(err)))
+                        fprintf(stderr, "GPUInfo: render test (%s): %s\n", gi_mode_label(m), err);
+                }
+            }
+            else
+            {
+                gj_put(r, "probe_modes_note", gj_strf("Other modes not run: %s.", why));
+                if (!a[A_QUIET])
+                    printf("GPUInfo: other modes not run: %s.\n", why);
+            }
+        }
         gi_analyse(r);
     }
 
@@ -214,12 +259,31 @@ int main(int argc, char **argv)
         /* unattended: a missing volume is an error, not a requester */
         ((struct Process *)FindTask(NULL))->pr_WindowPtr = (APTR)-1;
     }
-    if (a[A_GUI] || a[A_OPEN])
-        rc = gi_gui_run("shell", (const char *)a[A_OPEN]);
-    else if (a[A_COMPARE])
-        rc = run_compare(a);
-    else
-        rc = run_shell(a);
+    {
+        int mode = GI_MODE_SYSTEM;
+#ifdef GI_ABI_V11
+        if (a[A_SCANOUT] && !a[A_QUIET])
+            fprintf(stderr, "GPUInfo: this system's OpenGL has no scan-out switches; SCANOUT changes nothing here\n");
+#endif
+        if (a[A_SCANOUT] && (mode = gi_mode_from_key((const char *)a[A_SCANOUT])) < 0)
+        {
+            fprintf(stderr, "GPUInfo: SCANOUT must be SYSTEM, 3, 2 or OFF\n");
+            rc = RETURN_ERROR;
+        }
+        else if (a[A_GUI] || a[A_OPEN])
+            rc = gi_gui_run("shell", (const char *)a[A_OPEN]);
+        else if (mode != GI_MODE_SYSTEM && !a[A_START] && !a[A_PROBE])
+        {
+            fprintf(stderr, "GPUInfo: SCANOUT goes with PROBE or START\n");
+            rc = RETURN_ERROR;
+        }
+        else if (a[A_START])
+            rc = run_start(a, mode);
+        else if (a[A_COMPARE])
+            rc = run_compare(a);
+        else
+            rc = run_shell(a, mode);
+    }
     if (rd && a[A_DONEFILE])
     {
         /* written last: the window waits for it */

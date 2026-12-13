@@ -49,7 +49,7 @@ out=$repo/build/$target
 mkdir -p "$out"
 flags="-std=gnu99 -O2 -Wall -Wextra -Werror -Werror=implicit-function-declaration -Wno-unused-parameter"
 pmap="-ffile-prefix-map=$repo=gpuinfo -ffile-prefix-map=$sdk=sdk"
-app="main.c collect.c collect_hw.c collect_screens.c collect_components.c fileio.c probe_run.c gui.c $portable"
+app="main.c collect.c collect_hw.c collect_screens.c collect_components.c fileio.c probe_run.c launch.c gui.c $portable"
 
 # shellcheck disable=SC2086
 (cd "$repo/src" && "$cc" --sysroot="$sdk" $flags $pmap $defs $inc -I. $app \

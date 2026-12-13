@@ -291,6 +291,73 @@ static void test_virgl_counters(void)
     gj_free(r);
 }
 
+static const gj *diagnosis(const gj *r, const char *code)
+{
+    const gj *d = gj_get(r, "render_diagnosis"), *x;
+    for (x = d ? d->first : NULL; x; x = x->next)
+        if (gj_get_s(x, "code") && !strcmp(gj_get_s(x, "code"), code))
+            return x;
+    return NULL;
+}
+
+static void test_modes(void)
+{
+    gj *r, *o;
+    char *text, why[300];
+    size_t len;
+    const gj *d;
+
+    CHECK(gi_mode_from_key("OFF") == GI_MODE_OFF && gi_mode_from_key("3") == GI_MODE_SCANOUT3 &&
+          gi_mode_from_key("2") == GI_MODE_SCANOUT2 && gi_mode_from_key("system") == GI_MODE_SYSTEM &&
+          gi_mode_from_key("4") == -1, "mode names");
+    o = gj_obj();
+    gj_set(o, "a", gj_real(1.0 / 3.0, 2));
+    gj_set(o, "b", gj_real(16.7, 0));
+    text = gj_to_string(o, 0, &len);
+    CHECK(text && strstr(text, "0.33") && strstr(text, "\"b\":17"), "real numbers with fixed decimals");
+    free(text);
+    gj_free(o);
+
+    r = load("synthetic-scanout-modes.json");
+    gi_analyse(r);
+    CHECK(gi_modes_worth_running(r, why, sizeof(why)), "scan-out in use: the modes are worth running");
+    d = diagnosis(r, "SCANOUT_SUSPECTED");
+    CHECK(d != NULL, "window wrong only with scan-out: scan-out suspected");
+    CHECK(d && strstr(gj_get_s(d, "text"), "Scan-out (2 buffers)") && strstr(gj_get_s(d, "text"), "scan-out off"),
+          "diagnosis names the failing modes and the workaround");
+    CHECK(warning(r, "SCANOUT_SUSPECTED") != NULL, "and it is a warning");
+    d = diagnosis(r, "FRAME_TIMES");
+    CHECK(d && strstr(gj_get_s(d, "text"), "16.70 ms") && strstr(gj_get_s(d, "text"), "1.20 ms"),
+          "frame times of all modes, two decimals");
+    CHECK(!diagnosis(r, "RENDERING_WRONG_ALL_MODES"), "rendering itself is fine");
+    text = gi_text_report(r, &len);
+    CHECK(text && strstr(text, "Scan-out off") && strstr(text, "Diagnosis") && strstr(text, "not used for the test window"),
+          "modes and diagnosis in the text report");
+    CHECK(text && !strstr(text, "\xe2\x80\x94"), "no em dash in the text report");
+    if (getenv("GI_SHOW"))
+        fputs(text, stdout);
+    free(text);
+    gj_free(r);
+
+    r = load("synthetic-render-wrong-modes.json");
+    gi_analyse(r);
+    CHECK(diagnosis(r, "RENDERING_WRONG_ALL_MODES") != NULL, "wrong rendering in every mode: renderer at fault");
+    CHECK(!diagnosis(r, "SCANOUT_SUSPECTED"), "scan-out not blamed for wrong rendering");
+    gj_free(r);
+
+    r = load("synthetic-plane-single.json");
+    gi_analyse(r);
+    CHECK(diagnosis(r, "PRESENTATION_ON_PLANE") != NULL, "one run on a hardware plane: told why it is inconclusive");
+    CHECK(!warning(r, "PROBE_FAILED"), "inconclusive is not a failure");
+    gj_free(r);
+
+    r = load("synthetic-good-probe.json");
+    gi_analyse(r);
+    CHECK(!gi_modes_worth_running(r, why, sizeof(why)) && strstr(why, "cannot tell"),
+          "old probe without scan-out data: modes not worth running, with the reason");
+    gj_free(r);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "tests/fixtures";
@@ -300,6 +367,7 @@ int main(int argc, char **argv)
     test_two_cards();
     test_compare();
     test_virgl_counters();
+    test_modes();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

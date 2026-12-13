@@ -46,6 +46,8 @@ gj *gj_int(long long i);
 gj *gj_str(const char *s);
 gj *gj_strn(const char *s, size_t n);
 gj *gj_strf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/* A number with a fixed count of decimals (0 to 6) */
+gj *gj_real(double v, int decimals);
 gj *gj_arr(void);
 gj *gj_obj(void);
 

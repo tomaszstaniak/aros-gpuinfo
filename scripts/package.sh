@@ -20,15 +20,21 @@ with the nightly of 2026-12-08). Sensors need telemetry.hidd 50.3 or later and a
 driver that offers them; tying a sensor to a card needs hiddclass.hidd 1.3
 (nightlies from 2026-11-10). The window needs Zune (muimaster.library 19). The
 render test needs gl.library 20 or later."
-    lim="- VirGL driver counters appear with a VirGL package that provides them;
-  older packages only leave ENV:VirGL-Status and ENV:VirGL-Released." ;;
+    lim="- VirGL driver counters appear with a VirGL package that provides them
+  (0.2.0 revision 9 or later); older packages only leave ENV:VirGL-Status and
+  ENV:VirGL-Released.
+- GPUInfo sees whether scan-out is used, with how many buffers and whether
+  a hardware plane shows the window. It cannot yet see frames the display
+  skipped or flips that failed; the system does not report them." ;;
   x86_64-abiv11) arch=aros-x86_64-abiv11-pc; label="AROS x86_64 ABIv11 distributions"
     req="AROS x86_64 ABIv11 distributions (built for and tested on the ABIv11 2026.09
 base). The window needs Zune (muimaster.library 19). The render test needs
 gl.library 20 or later."
     lim="- ABIv11 2026.09 has no object relations, so its sensors cannot be tied to a
   card; they are listed as unassigned.
-- Display (connector) details are read on ABIv1 only." ;;
+- Display (connector) details are read on ABIv1 only.
+- This OpenGL (Mesa 20) has no scan-out switches: the OpenGL diagnostics
+  window tests the current settings only." ;;
   *) echo "Unknown target $target" >&2; exit 1 ;;
 esac
 for f in GPUInfo GPUInfoProbe; do

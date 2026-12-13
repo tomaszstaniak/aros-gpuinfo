@@ -8,12 +8,18 @@
  * never freezes or closes the window, and a failed collection keeps the
  * last good snapshot. The render test also runs in its own process, after
  * the passive snapshot has been saved.
+ *
+ * The OpenGL diagnostics window runs the render test in the presentation
+ * modes (scan-out switches set for the test process only), shows the
+ * results side by side with a diagnosis, and starts a chosen program with
+ * one of the modes.
  */
 #include "platform.h"
 #include "gpuinfo.h"
 #include "gui.h"
 #include "probe_run.h"
 #include "collect.h"
+#include "launch.h"
 
 #include <libraries/mui.h>
 #include <libraries/asl.h>
@@ -32,6 +38,12 @@
 #include <string.h>
 #include <strings.h>
 
+#ifdef GI_ABI_V11
+#define MODES_SUPPORTED 0   /* Mesa 20 of these systems has no scan-out switches */
+#else
+#define MODES_SUPPORTED 1
+#endif
+
 struct Library *MUIMasterBase;
 struct Library *AslBase;
 struct Library *IFFParseBase;
@@ -45,7 +57,8 @@ extern const char version_tag[];
 enum
 {
     ID_COLLECT = 1, ID_NOTES, ID_PROBE, ID_COPY, ID_COPYALL, ID_SAVE, ID_OPEN, ID_COMPARE, ID_SECTION,
-    ID_NOTES_OK, ID_NOTES_CANCEL, ID_ABOUT, ID_CMP_COPY, ID_CMP_SAVE, ID_CMP_CLOSE, ID_QUIT, ID_ROW
+    ID_NOTES_OK, ID_NOTES_CANCEL, ID_ABOUT, ID_CMP_COPY, ID_CMP_SAVE, ID_CMP_CLOSE, ID_QUIT, ID_ROW,
+    ID_DIAG, ID_DIAG_TEST, ID_DIAG_ALL, ID_DIAG_STOP, ID_DIAG_START, ID_DIAG_CLOSE
 };
 
 /*** State *******************************************************************/
@@ -55,6 +68,7 @@ static struct
     Object *app, *win, *status, *sections, *rows, *detail, *btnCollect, *btnNotes, *btnProbe, *btnCopy, *btnSave;
     Object *nwin, *nApp, *nVer, *nSym, *nSteps, *nPres;
     Object *cwin, *crows, *cstatus;
+    Object *dwin, *dInfo, *dMode, *dTest, *dAll, *dStop, *dMatrix, *dDiag, *dProg, *dArgs, *dStart, *dStatus;
     gj *snap;               /* the snapshot shown; never NULL after start */
     char snap_origin[360];  /* "Collected 17:20:43" or "Opened RAM:x.json" */
     int secmap[GI_SEC_COUNT], nsec, cursec;
@@ -67,6 +81,7 @@ static struct
     /* render test */
     int probing;
     struct gi_probe probe;
+    int queue[GI_MODE_COUNT], qn, qi, qall;   /* modes still to test */
     /* comparison */
     gj *cmp;
     /* polling timer */
@@ -164,6 +179,78 @@ AROS_UFH3S(LONG, rowDisplay,
 }
 
 static struct Hook constructHook, destructHook, displayHook;
+
+/* Rows of the mode table: a test and its result in each mode */
+#define MCOLS (1 + GI_MODE_COUNT)
+struct mrow
+{
+    char *c[MCOLS];
+};
+
+AROS_UFH3S(APTR, mrowConstruct,
+    AROS_UFHA(struct Hook *, h, A0),
+    AROS_UFHA(APTR, pool, A2),
+    AROS_UFHA(struct mrow *, src, A1))
+{
+    AROS_USERFUNC_INIT
+    struct mrow *r = calloc(1, sizeof(*r));
+    int i;
+    (void)h; (void)pool;
+    if (!r)
+        return NULL;
+    for (i = 0; i < MCOLS; i++)
+        r->c[i] = clean_dup(src->c[i]);
+    return r;
+    AROS_USERFUNC_EXIT
+}
+
+AROS_UFH3S(void, mrowDestruct,
+    AROS_UFHA(struct Hook *, h, A0),
+    AROS_UFHA(APTR, pool, A2),
+    AROS_UFHA(struct mrow *, r, A1))
+{
+    AROS_USERFUNC_INIT
+    int i;
+    (void)h; (void)pool;
+    if (r)
+    {
+        for (i = 0; i < MCOLS; i++)
+            free(r->c[i]);
+        free(r);
+    }
+    AROS_USERFUNC_EXIT
+}
+
+AROS_UFH3S(LONG, mrowDisplay,
+    AROS_UFHA(struct Hook *, h, A0),
+    AROS_UFHA(char **, col, A2),
+    AROS_UFHA(struct mrow *, r, A1))
+{
+    AROS_USERFUNC_INIT
+    static char cell[MCOLS][120];
+    int i;
+    (void)h;
+    if (!r)
+    {
+        col[0] = (char *)"\33bTest";
+        for (i = 0; i < GI_MODE_COUNT; i++)
+        {
+            snprintf(cell[i + 1], sizeof(cell[i + 1]), "\33b%s", gi_mode_label(i));
+            col[i + 1] = cell[i + 1];
+        }
+        return 0;
+    }
+    for (i = 0; i < MCOLS; i++)
+    {
+        const char *v = r->c[i] ? r->c[i] : "";
+        snprintf(cell[i], sizeof(cell[i]), "%s%s", (i && !strncmp(v, "fail", 4)) ? "\33b" : "", v);
+        col[i] = cell[i];
+    }
+    return 0;
+    AROS_USERFUNC_EXIT
+}
+
+static struct Hook mconstructHook, mdestructHook, mdisplayHook;
 
 static void add_row(void *ud, const struct gi_row *row)
 {
@@ -280,6 +367,12 @@ static void busy_buttons(void)
 {
     set(G.btnCollect, MUIA_Disabled, G.collecting || G.probing);
     set(G.btnProbe, MUIA_Disabled, G.collecting);
+    if (G.dTest)
+    {
+        set(G.dTest, MUIA_Disabled, G.collecting || G.probing);
+        set(G.dAll, MUIA_Disabled, G.collecting || G.probing || !MODES_SUPPORTED);
+        set(G.dStop, MUIA_Disabled, !G.probing);
+    }
 }
 
 static int program_path(char *buf, size_t len)
@@ -619,63 +712,147 @@ static void notes_apply(void)
 
 /*** Render test *************************************************************/
 
+static void diag_refresh(void);
+
+/* The passive report goes to disk before anything opens OpenGL */
+static int save_passive(char *saved, size_t len)
+{
+    char err[240], *text;
+    size_t tlen;
+    if (!(text = gj_to_string(G.snap, 2, &tlen)))
+        return 0;
+    snprintf(saved, len, "PROGDIR:GPUInfo-passive.json");
+    if (!gi_save_file(saved, text, tlen, err, sizeof(err)))
+    {
+        snprintf(saved, len, "T:GPUInfo-passive.json");
+        if (!gi_save_file(saved, text, tlen, err, sizeof(err)))
+        {
+            free(text);
+            set_status("The passive report could not be saved (%s). The render test was not started.", err);
+            return 0;
+        }
+    }
+    free(text);
+    return 1;
+}
+
+static void diag_status(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void diag_status(const char *fmt, ...)
+{
+    static char buf[400];
+    va_list ap;
+    if (!G.dStatus)
+        return;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    set(G.dStatus, MUIA_Text_Contents, (IPTR)buf);
+}
+
+static int start_mode(int mode)
+{
+    char err[240];
+    if (!gi_probe_start(&G.probe, 120, mode, err, sizeof(err)))
+    {
+        set_status("The render test could not be started: %s", err);
+        diag_status("The render test could not be started: %s", err);
+        return 0;
+    }
+    G.probing = 1;
+    busy_buttons();
+    set_status("Render test running (%s)...", gi_mode_label(mode));
+    diag_status("Testing: %s...", gi_mode_label(mode));
+    arm_timer();
+    return 1;
+}
+
+/* Runs the queued modes one after another */
+static void start_queue(const int *modes, int n, int all)
+{
+    char saved[300];
+    int i;
+    if (G.collecting || G.probing || n < 1)
+        return;
+    if (!save_passive(saved, sizeof(saved)))
+        return;
+    for (i = 0; i < n && i < GI_MODE_COUNT; i++)
+        G.queue[i] = modes[i];
+    G.qn = i;
+    G.qi = 0;
+    G.qall = all;
+    if (start_mode(G.queue[G.qi]))
+        G.qi++;
+    else
+        G.qn = 0;
+}
+
 static void start_probe(void)
 {
-    char saved[300], err[240], *text;
-    size_t len;
+    static const int sys[1] = { GI_MODE_SYSTEM };
     LONG ok;
     if (G.collecting || G.probing)
         return;
     ok = MUI_Request(G.app, G.win, 0, (CONST_STRPTR)"GPUInfo render test", (CONST_STRPTR)"_Run|_Cancel",
                      (CONST_STRPTR)"The render test opens a small window on this screen and creates its own\n"
-                     "OpenGL context to check colours, blending, clipping, textures, resizing\n"
+                     "OpenGL context. It checks colours, blending, clipping, textures, resizing\n"
                      "and what the window shows.\n\n"
-                     "The current passive report is saved first in GPUInfo's drawer\n"
+                     "The passive report is saved first in GPUInfo's drawer\n"
                      "(GPUInfo-passive.json, or in T: if the drawer cannot be written).\n"
-                     "If the graphics driver stops the whole system, that file remains.\n\n"
-                     "It replaces ENV:VirGL-Status with this test's result, and its results\n"
-                     "describe this test's context, not the program you are reporting.", NULL);
+                     "If the graphics driver stops the system, that file remains.\n\n"
+                     "The test writes its own result to ENV:VirGL-Status. Its results\n"
+                     "describe the test's context, not the program you are reporting.", NULL);
     if (ok != 1)
         return;
-    if (!(text = gj_to_string(G.snap, 2, &len)))
-        return;
-    snprintf(saved, sizeof(saved), "PROGDIR:GPUInfo-passive.json");
-    if (!gi_save_file(saved, text, len, err, sizeof(err)))
-    {
-        snprintf(saved, sizeof(saved), "T:GPUInfo-passive.json");
-        if (!gi_save_file(saved, text, len, err, sizeof(err)))
-        {
-            free(text);
-            set_status("The passive report could not be saved (%s); the render test was not started.", err);
-            return;
-        }
-    }
-    free(text);
-    if (!gi_probe_start(&G.probe, 90, err, sizeof(err)))
-    {
-        set_status("The render test could not be started: %s", err);
-        return;
-    }
-    G.probing = 1;
-    busy_buttons();
-    set(G.btnProbe, MUIA_ShortHelp, (IPTR)"Stop waiting for the render test");
-    set_status("Render test running (passive report saved to %s). Press Render test again to stop waiting.", saved);
-    arm_timer();
+    start_queue(sys, 1, 0);
 }
 
 static void finish_probe(int cancelled)
 {
     const char *st, *ff;
+    int done_mode = G.probe.mode;
     G.probing = 0;
-    busy_buttons();
-    set(G.btnProbe, MUIA_ShortHelp, (IPTR)"Run the optional OpenGL test after saving the passive report");
     gi_probe_finish(&G.probe, G.snap, cancelled);
+    if (cancelled)
+        G.qn = 0;
+    else if (G.qall && done_mode == GI_MODE_SYSTEM)
+    {
+        char why[300];
+        gj_remove(G.snap, "probe_modes_note");
+        if (gi_modes_worth_running(G.snap, why, sizeof(why)))
+        {
+            G.queue[1] = GI_MODE_SCANOUT3;
+            G.queue[2] = GI_MODE_SCANOUT2;
+            G.queue[3] = GI_MODE_OFF;
+            G.qn = 4;
+        }
+        else
+        {
+            gj_put(G.snap, "probe_modes_note", gj_strf("Other modes not run: %s.", why));
+            G.qn = 0;
+        }
+    }
+    if (G.qi < G.qn && start_mode(G.queue[G.qi]))
+    {
+        G.qi++;
+        gi_analyse(G.snap);
+        diag_refresh();
+        return;
+    }
+    G.qn = 0;
+    busy_buttons();
     gi_analyse(G.snap);
     G.cursec = GI_SEC_PROBE;
     show_snapshot();
+    diag_refresh();
     st = gj_sval(gj_path(G.snap, "probe.status"));
     ff = gj_sval(gj_path(G.snap, "probe.first_failure"));
-    set_status("Render test: %s%s%s", st ? st : "?", ff ? ": " : "", ff ? ff : "");
+    if (cancelled)
+        set_status("Stopped waiting for the render test.");
+    else if (done_mode == GI_MODE_SYSTEM)
+        set_status("Render test: %s%s%s", st ? st : "?", ff ? ": " : "", ff ? ff : "");
+    else
+        set_status("Render test done (%s).", gi_mode_label(done_mode));
+    diag_status("%s", cancelled ? "Stopped." : "Done. Results below.");
 }
 
 static void poll_probe(void)
@@ -685,7 +862,241 @@ static void poll_probe(void)
     if (gi_probe_poll(&G.probe))
         finish_probe(0);
     else
-        set_status("Render test running: %s", G.probe.last);
+    {
+        set_status("Render test running (%s): %s", gi_mode_label(G.probe.mode), G.probe.last);
+        diag_status("Testing %s: %s", gi_mode_label(G.probe.mode), G.probe.last);
+    }
+}
+
+/*** OpenGL diagnostics window **********************************************/
+
+static const char *mode_cycle[GI_MODE_COUNT + 1];
+
+static const gj *run_of_mode(int mode)
+{
+    const gj *x;
+    if (mode == GI_MODE_SYSTEM)
+        return gj_get(G.snap, "probe");
+    for (x = gj_get(G.snap, "probe_modes") ? gj_get(G.snap, "probe_modes")->first : NULL; x; x = x->next)
+        if (gi_mode_from_key(gj_get_s(x, "mode")) == mode)
+            return x;
+    return NULL;
+}
+
+static const gj *test_of(const gj *run, const char *name)
+{
+    const gj *t;
+    for (t = gj_get(run, "tests") ? gj_get(run, "tests")->first : NULL; t; t = t->next)
+        if (gj_get_s(t, "name") && !strcmp(gj_get_s(t, "name"), name))
+            return t;
+    return NULL;
+}
+
+static void cell_for(const gj *run, const char *name, char *out, size_t len)
+{
+    const gj *t = test_of(run, name), *v;
+    const char *res;
+    if (!run)
+    {
+        snprintf(out, len, "-");
+        return;
+    }
+    if (!t)
+    {
+        snprintf(out, len, "not run");
+        return;
+    }
+    res = gj_get_s(t, "result");
+    v = gj_get(t, "frame_ms_avg");
+    if (!strcmp(name, "frame-time") && v && v->type == GJ_REAL && v->s)
+        snprintf(out, len, "%s ms", v->s);
+    else
+        snprintf(out, len, "%s", res ? res : "?");
+}
+
+static void scanout_cell(const gj *run, char *out, size_t len)
+{
+    const gj *so = gj_get(run, "scanout");
+    const char *q = gj_get_s(so, "query");
+    long long b = 0;
+    if (!run)
+        snprintf(out, len, "-");
+    else if (!q || strcmp(q, "ok"))
+        snprintf(out, len, "unknown");
+    else if (!gj_is_true(gj_get(so, "active")))
+        snprintf(out, len, "not used");
+    else
+    {
+        gj_get_i(so, "buffers", &b);
+        snprintf(out, len, "%lld buffers, %s", b, gj_is_true(gj_get(so, "on_plane")) ? "plane" : "composited");
+    }
+}
+
+static void add_mrow(const char *label, char cells[GI_MODE_COUNT][80])
+{
+    struct mrow m;
+    int i;
+    m.c[0] = (char *)label;
+    for (i = 0; i < GI_MODE_COUNT; i++)
+        m.c[i + 1] = cells[i];
+    DoMethod(G.dMatrix, MUIM_List_InsertSingle, (IPTR)&m, MUIV_List_Insert_Bottom);
+}
+
+/* Breaks paragraphs at word boundaries: Floattext in a Listview loses the
+   last letters of a line under the scroller */
+static void wrap_text(const char *in, char *out, size_t len, int width)
+{
+    size_t o = 0;
+    int col = 0;
+    while (*in && o + 2 < len)
+    {
+        const char *w = in;
+        int n;
+        if (*in == '\n')
+        {
+            out[o++] = '\n';
+            col = 0;
+            in++;
+            continue;
+        }
+        if (*in == ' ')
+        {
+            in++;
+            continue;
+        }
+        while (*w && *w != ' ' && *w != '\n')
+            w++;
+        n = (int)(w - in);
+        if (col && col + 1 + n > width)
+        {
+            out[o++] = '\n';
+            col = 0;
+        }
+        else if (col)
+        {
+            out[o++] = ' ';
+            col++;
+        }
+        while (in < w && o + 2 < len)
+        {
+            out[o++] = *in++;
+            col++;
+        }
+    }
+    out[o] = 0;
+}
+
+static void diag_refresh(void)
+{
+    static char info[600], dtext[3000];
+    char cells[GI_MODE_COUNT][80];
+    const gj *runs[GI_MODE_COUNT], *p, *d, *x, *t;
+    int m, any = 0;
+    if (!G.dwin)
+        return;
+    for (m = 0; m < GI_MODE_COUNT; m++)
+        if ((runs[m] = run_of_mode(m)))
+            any = 1;
+    p = runs[GI_MODE_SYSTEM];
+    if (p && gj_get_s(p, "renderer"))
+        snprintf(info, sizeof(info), "Renderer: %s, OpenGL %s.%s", gj_get_s(p, "renderer"),
+                 gj_get_s(p, "version") ? gj_get_s(p, "version") : "?",
+                 MODES_SUPPORTED ? "" : " This system has no scan-out switches.");
+    else
+        snprintf(info, sizeof(info), "No render test yet.%s",
+                 MODES_SUPPORTED ? "" : " This system has no scan-out switches.");
+    set(G.dInfo, MUIA_Text_Contents, (IPTR)info);
+
+    set(G.dMatrix, MUIA_List_Quiet, TRUE);
+    DoMethod(G.dMatrix, MUIM_List_Clear);
+    if (any)
+    {
+        const gj *order = NULL;
+        for (m = 0; m < GI_MODE_COUNT; m++)
+        {
+            const char *st = gj_get_s(runs[m], "status");
+            snprintf(cells[m], sizeof(cells[m]), "%s", runs[m] ? (st ? st : "?") : "-");
+            if (!order && runs[m] && gj_get(runs[m], "tests"))
+                order = runs[m];
+        }
+        add_mrow("Result", cells);
+        for (m = 0; m < GI_MODE_COUNT; m++)
+            scanout_cell(runs[m], cells[m], sizeof(cells[m]));
+        add_mrow("Scan-out", cells);
+        for (t = order ? gj_get(order, "tests")->first : NULL; t; t = t->next)
+        {
+            const char *name = gj_get_s(t, "name");
+            if (!name)
+                continue;
+            for (m = 0; m < GI_MODE_COUNT; m++)
+                cell_for(runs[m], name, cells[m], sizeof(cells[m]));
+            add_mrow(name, cells);
+        }
+    }
+    set(G.dMatrix, MUIA_List_Quiet, FALSE);
+
+    dtext[0] = 0;
+    d = gj_get(G.snap, "render_diagnosis");
+    for (x = d ? d->first : NULL; x; x = x->next)
+    {
+        size_t l = strlen(dtext);
+        snprintf(dtext + l, sizeof(dtext) - l, "%s%s", l ? "\n\n" : "", gj_get_s(x, "text") ? gj_get_s(x, "text") : "");
+    }
+    if (gj_get_s(G.snap, "probe_modes_note"))
+    {
+        size_t l = strlen(dtext);
+        snprintf(dtext + l, sizeof(dtext) - l, "%s%s", l ? "\n\n" : "", gj_get_s(G.snap, "probe_modes_note"));
+    }
+    if (!dtext[0])
+        snprintf(dtext, sizeof(dtext), "%s", any ? (MODES_SUPPORTED ?
+                 "Nothing to add. Test all modes compares the current settings with scan-out on and off." :
+                 "This system's OpenGL has no scan-out switches, so only the current settings can be tested.") :
+                 "Test all modes runs the test in the current settings first, then with scan-out on and off "
+                 "when that can show a difference. Each run is a separate process.\n\n"
+                 "The modes apply only to the test or the program started here. ENV: and ENVARC: are not "
+                 "changed.");
+    {
+        static char wrapped[3200];
+        wrap_text(dtext, wrapped, sizeof(wrapped), 76);
+        set(G.dDiag, MUIA_Floattext_Text, (IPTR)wrapped);
+    }
+}
+
+static void diag_open(void)
+{
+    busy_buttons();
+    set(G.dwin, MUIA_Window_Open, TRUE);
+    /* after opening: the text is wrapped to the width it really has */
+    diag_refresh();
+}
+
+static void diag_test(int all)
+{
+    IPTR act = 0;
+    if (all)
+    {
+        static const int sys[1] = { GI_MODE_SYSTEM };
+        start_queue(sys, 1, 1);
+        return;
+    }
+    get(G.dMode, MUIA_Cycle_Active, &act);
+    {
+        int one[1];
+        one[0] = (int)act;
+        start_queue(one, 1, 0);
+    }
+}
+
+static void diag_start(void)
+{
+    STRPTR prog = NULL, args = NULL;
+    IPTR act = 0;
+    char msg[400];
+    get(G.dProg, MUIA_String_Contents, &prog);
+    get(G.dArgs, MUIA_String_Contents, &args);
+    get(G.dMode, MUIA_Cycle_Active, &act);
+    gi_launch((const char *)prog, (const char *)args, (int)act, msg, sizeof(msg));
+    diag_status("%s", msg);
 }
 
 /*** Comparison **************************************************************/
@@ -818,6 +1229,7 @@ static struct NewMenu menu[] =
     { NM_ITEM, (STRPTR)"Collect again", (STRPTR)"R", 0, 0, (APTR)ID_COLLECT },
     { NM_ITEM, (STRPTR)"Incident notes...", (STRPTR)"N", 0, 0, (APTR)ID_NOTES },
     { NM_ITEM, (STRPTR)"Render test...", (STRPTR)"T", 0, 0, (APTR)ID_PROBE },
+    { NM_ITEM, (STRPTR)"OpenGL diagnostics...", (STRPTR)"G", 0, 0, (APTR)ID_DIAG },
     { NM_ITEM, NM_BARLABEL, NULL, 0, 0, NULL },
     { NM_ITEM, (STRPTR)"Copy section", (STRPTR)"C", 0, 0, (APTR)ID_COPY },
     { NM_ITEM, (STRPTR)"Copy whole report", NULL, 0, 0, (APTR)ID_COPYALL },
@@ -826,11 +1238,20 @@ static struct NewMenu menu[] =
 
 static int build(void)
 {
-    Object *bOk, *bCancel, *cCopy, *cSave, *cClose, *strip;
+    Object *bOk, *bCancel, *cCopy, *cSave, *cClose, *strip, *dClose, *btnDiag;
 
     constructHook.h_Entry = (HOOKFUNC)(APTR)rowConstruct;
     destructHook.h_Entry = (HOOKFUNC)(APTR)rowDestruct;
     displayHook.h_Entry = (HOOKFUNC)(APTR)rowDisplay;
+    mconstructHook.h_Entry = (HOOKFUNC)(APTR)mrowConstruct;
+    mdestructHook.h_Entry = (HOOKFUNC)(APTR)mrowDestruct;
+    mdisplayHook.h_Entry = (HOOKFUNC)(APTR)mrowDisplay;
+    {
+        int i;
+        for (i = 0; i < GI_MODE_COUNT; i++)
+            mode_cycle[i] = gi_mode_label(i);
+        mode_cycle[i] = NULL;
+    }
     strip = MUI_MakeObject(MUIO_MenustripNM, (IPTR)menu, 0);
 
     G.app = ApplicationObject,
@@ -880,6 +1301,7 @@ static int build(void)
                     Child, (IPTR)(G.btnCollect = button("_Collect again", "Take a new passive snapshot (no OpenGL)")),
                     Child, (IPTR)(G.btnNotes = button("_Notes...", "Program, symptom and steps for the report")),
                     Child, (IPTR)(G.btnProbe = button("_Render test...", "Run the optional OpenGL test after saving the passive report")),
+                    Child, (IPTR)(btnDiag = button("Open_GL...", "Compare presentation modes and start a program with one")),
                     Child, (IPTR)(G.btnCopy = button("Co_py", "Copy the section shown to the clipboard")),
                     Child, (IPTR)(G.btnSave = button("_Save...", "Save as text and JSON")),
                 End,
@@ -915,6 +1337,66 @@ static int build(void)
             End,
         End),
 
+        SubWindow, (IPTR)(G.dwin = WindowObject,
+            MUIA_Window_Title, (IPTR)"GPUInfo: OpenGL diagnostics",
+            MUIA_Window_ID, MAKE_ID('G', 'P', 'U', 'D'),
+            MUIA_Window_Width, MUIV_Window_Width_Visible(70),
+            MUIA_Window_Height, MUIV_Window_Height_Visible(70),
+            WindowContents, VGroup,
+                Child, (IPTR)(G.dInfo = TextObject, TextFrame, MUIA_Background, MUII_TextBack,
+                    MUIA_Text_SetMin, FALSE, End),
+                Child, HGroup,
+                    Child, Label1("_Mode"),
+                    Child, (IPTR)(G.dMode = CycleObject, MUIA_Cycle_Entries, (IPTR)mode_cycle, MUIA_CycleChain, 1,
+                        MUIA_ControlChar, 'm',
+                        MUIA_Disabled, !MODES_SUPPORTED,
+                        MUIA_ShortHelp, (IPTR)"Scan-out setting for the test or the program started here", End),
+                    Child, (IPTR)(G.dTest = button("_Test mode", "Run the render test in the mode chosen")),
+                    Child, (IPTR)(G.dAll = button("Test _all modes", "Current settings first, then scan-out 3, 2 and off if that can differ")),
+                    Child, (IPTR)(G.dStop = button("_Stop", "Stop waiting for the test")),
+                End,
+                Child, ListviewObject,
+                    MUIA_VertWeight, 60,
+                    MUIA_Listview_List, (IPTR)(G.dMatrix = ListObject,
+                        InputListFrame,
+                        MUIA_CycleChain, 1,
+                        MUIA_List_Format, (IPTR)"MIW=10 BAR,MIW=10 BAR,MIW=10 BAR,MIW=10 BAR,MIW=10",
+                        MUIA_List_Title, TRUE,
+                        MUIA_List_ConstructHook, (IPTR)&mconstructHook,
+                        MUIA_List_DestructHook, (IPTR)&mdestructHook,
+                        MUIA_List_DisplayHook, (IPTR)&mdisplayHook,
+                    End),
+                End,
+                Child, ListviewObject,
+                    MUIA_VertWeight, 30,
+                    MUIA_Listview_Input, FALSE,
+                    MUIA_Listview_List, (IPTR)(G.dDiag = FloattextObject, ReadListFrame, End),
+                End,
+                Child, ColGroup(2),
+                    Child, Label2("Program"),
+                    Child, PopaslObject,
+                        MUIA_Popstring_String, (IPTR)(G.dProg = StringObject, StringFrame, MUIA_String_MaxLen, 256,
+                            MUIA_CycleChain, 1,
+                            MUIA_ShortHelp, (IPTR)"Full path of the program, for example SYS:Games/Quake/Quake", End),
+                        MUIA_Popstring_Button, (IPTR)PopButton(MUII_PopFile),
+                        ASLFR_TitleText, (IPTR)"Program to start",
+                    End,
+                    Child, Label2("Arguments"),
+                    Child, HGroup,
+                        Child, (IPTR)(G.dArgs = StringObject, StringFrame, MUIA_String_MaxLen, 256, MUIA_CycleChain, 1,
+                            End),
+                        Child, (IPTR)(G.dStart = button("Start _program", "Start the program with the mode chosen")),
+                    End,
+                End,
+                Child, (IPTR)(G.dStatus = TextObject, TextFrame, MUIA_Background, MUII_TextBack,
+                    MUIA_Text_SetMin, FALSE, End),
+                Child, HGroup,
+                    Child, HSpace(0),
+                    Child, (IPTR)(dClose = button("C_lose", "Close this window")),
+                End,
+            End,
+        End),
+
         SubWindow, (IPTR)(G.cwin = WindowObject,
             MUIA_Window_Title, (IPTR)"GPUInfo: comparison",
             MUIA_Window_ID, MAKE_ID('G', 'P', 'U', 'C'),
@@ -942,6 +1424,18 @@ static int build(void)
     DoMethod(G.btnNotes, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_NOTES);
     DoMethod(G.btnProbe, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_PROBE);
     DoMethod(G.btnCopy, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_COPY);
+    DoMethod(btnDiag, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_DIAG);
+    DoMethod(G.dwin, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (IPTR)G.app, 2, MUIM_Application_ReturnID,
+             ID_DIAG_CLOSE);
+    DoMethod(dClose, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_DIAG_CLOSE);
+    DoMethod(G.dTest, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_DIAG_TEST);
+    DoMethod(G.dAll, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_DIAG_ALL);
+    DoMethod(G.dStop, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_DIAG_STOP);
+    DoMethod(G.dStart, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_DIAG_START);
+    DoMethod(G.dProg, MUIM_Notify, MUIA_String_Acknowledge, MUIV_EveryTime, (IPTR)G.app, 2,
+             MUIM_Application_ReturnID, ID_DIAG_START);
+    DoMethod(G.dArgs, MUIM_Notify, MUIA_String_Acknowledge, MUIV_EveryTime, (IPTR)G.app, 2,
+             MUIM_Application_ReturnID, ID_DIAG_START);
     DoMethod(G.btnSave, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_SAVE);
     DoMethod(G.sections, MUIM_Notify, MUIA_List_Active, MUIV_EveryTime, (IPTR)G.app, 2, MUIM_Application_ReturnID,
              ID_SECTION);
@@ -1040,6 +1534,15 @@ int gi_gui_run(const char *entry, const char *open)
                 start_probe();
             break;
         case ID_COPY: do_copy(0); break;
+        case ID_DIAG: diag_open(); break;
+        case ID_DIAG_CLOSE: set(G.dwin, MUIA_Window_Open, FALSE); break;
+        case ID_DIAG_TEST: diag_test(0); break;
+        case ID_DIAG_ALL: diag_test(1); break;
+        case ID_DIAG_STOP:
+            if (G.probing)
+                finish_probe(1);
+            break;
+        case ID_DIAG_START: diag_start(); break;
         case ID_COPYALL: do_copy(1); break;
         case ID_SAVE: do_save(); break;
         case ID_OPEN: do_open(); break;

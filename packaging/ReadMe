@@ -20,6 +20,7 @@ of the Summary.
   Notes...        what program shows the problem, what is wrong and how to
                   make it happen again; this goes into the report
   Render test...  an optional OpenGL test (see below)
+  OpenGL...       the OpenGL diagnostics window (see below)
   Copy            copies the section shown to the clipboard
   Save...         saves the report. A name ending in .json saves the JSON
                   file, .txt the text, any other name both files.
@@ -32,8 +33,8 @@ Keyboard: Tab moves between the two lists and the buttons, the arrow keys
 choose a section or a row (the line under the rows shows the chosen row in
 full), and the underlined letter presses a button while no button has the
 focus. Every action is also in the menus with a Right-Amiga shortcut:
-R collect again, N notes, T render test, C copy section, S save, O open,
-D compare, Q quit.
+R collect again, N notes, T render test, G OpenGL diagnostics, C copy
+section, S save, O open, D compare, Q quit.
 
 
 Using it from a Shell
@@ -49,6 +50,15 @@ Using it from a Shell
                                      saves the report first, then runs the
                                      render test and saves again with its
                                      results
+  GPUInfo PROBE SCANOUT=OFF          the render test with scan-out off
+                                     (SYSTEM, 3, 2 or OFF)
+  GPUInfo ALLMODES REPORT=RAM:gpu.txt
+                                     the render test in the current
+                                     settings, then with scan-out on and
+                                     off when that can show a difference
+  GPUInfo START=SYS:Games/Quake/Quake ARGS="-window" SCANOUT=OFF
+                                     starts a program with scan-out off;
+                                     only that program gets the setting
   GPUInfo COMPARE=good.json WITH=bad.json
                                      what changed between two reports
   GPUInfo GUI                        the window
@@ -62,8 +72,10 @@ The render test
 The render test is a separate program, GPUInfoProbe, in the same drawer.
 It opens a small window, creates its own OpenGL context and checks solid
 colours, the order of the red, green and blue channels, transparency,
-clipped edges, reading back an odd-width area, texture uploads, a resize,
-and whether the window really shows what OpenGL drew. A wrong colour in the
+clipped edges, reading back an odd-width area, texture uploads, whether
+the window really shows what OpenGL drew, resizing (also several times in a
+row, with a pattern that shows shifted rows and parts of the previous
+frame), a sequence of frames, and the time per frame. A wrong picture in the
 window while OpenGL read back the right one points at the way the picture
 reaches the screen rather than at the renderer.
 
@@ -72,6 +84,36 @@ GPUInfo's drawer, or in T:), because a broken driver may stop the whole
 system. The test describes its own OpenGL context, not the one of the
 program you are reporting, and it replaces ENV:VirGL-Status with its own
 result.
+
+
+OpenGL diagnostics
+------------------
+On drivers with scan-out (for example nvgfx), an OpenGL window can be shown
+by a hardware plane instead of being copied to the screen. Faults in that
+path look like faults of the program. The OpenGL diagnostics window helps
+to tell them apart.
+
+  Mode            the scan-out setting: current settings, scan-out with 3
+                  or 2 buffers, or scan-out off
+  Test mode       runs the render test in the chosen mode
+  Test all modes  runs it in the current settings, then in the other
+                  three modes when scan-out was used. The table shows the
+                  results side by side and the text below says what they
+                  mean, for example that the window is wrong only with
+                  scan-out on.
+  Start program   starts the program in the Program field with the chosen
+                  mode, in the program's own drawer. Its output, if any,
+                  appears in a window of its own.
+
+The modes are set only for the test or the program started from GPUInfo
+(as local variables MESA3DGL_NOSCANOUT and MESA3DGL_SCANOUT_BUFFERS of that
+process). ENV: and ENVARC: are not changed, other programs keep their
+settings, and nothing needs a restart.
+
+A picture on a hardware plane cannot be read from the window. The window
+checks then say "inconclusive", not "fail": look at the screen, or compare
+with scan-out off. On systems whose OpenGL has no scan-out switches
+(ABIv11 distributions with Mesa 20) only the current settings are tested.
 
 
 What is in a report

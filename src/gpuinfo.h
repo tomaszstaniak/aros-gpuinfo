@@ -7,10 +7,10 @@
 #include "json.h"
 
 #define GI_NAME            "GPUInfo"
-#define GI_VERSION         "0.1.0"
+#define GI_VERSION         "0.2.0"
 #define GI_VERSION_MAJOR   0
-#define GI_VERSION_MINOR   1
-#define GI_DATE            "13.12.2026"
+#define GI_VERSION_MINOR   2
+#define GI_DATE            "14.12.2026"
 #define GI_SCHEMA          "gpuinfo-report"
 #define GI_SCHEMA_VERSION  1
 
@@ -52,6 +52,17 @@ gj *gi_collect(const struct gi_options *opts, gi_progress_fn progress, void *ud)
 /* analysis.c: adds "summary" and "warnings" to a collected report (replacing
    any present). Reads only the report, so it runs on a loaded one too. */
 void gi_analyse(gj *report);
+
+/* Presentation modes of the render test and of programs started from
+   GPUInfo. They set Mesa's scan-out switches for one process only. */
+enum { GI_MODE_SYSTEM, GI_MODE_SCANOUT3, GI_MODE_SCANOUT2, GI_MODE_OFF, GI_MODE_COUNT };
+const char *gi_mode_key(int mode);      /* "system", "scanout3", "scanout2", "off" */
+const char *gi_mode_label(int mode);    /* "Current settings", ... */
+int gi_mode_from_key(const char *key);  /* also accepts SYSTEM, 3, 2, OFF; -1 if unknown */
+
+/* analysis.c: whether comparing the modes can tell more than the run in
+   the current settings did. 0 and a reason when it cannot. */
+int gi_modes_worth_running(const gj *report, char *why, size_t len);
 
 /* Incident notes into an existing report (replacing "incident") */
 void gi_set_incident(gj *report, const struct gi_incident *inc);

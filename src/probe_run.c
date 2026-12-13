@@ -45,13 +45,16 @@ static gj *journal_lines(const char *text, char *last, size_t lastlen, int *ende
     return arr;
 }
 
-int gi_probe_start(struct gi_probe *p, long timeout_s, char *err, size_t errlen)
+int gi_probe_start(struct gi_probe *p, long timeout_s, int mode, char *err, size_t errlen)
 {
     char dir[256], probe[300], cmd[800];
     BPTR lock, in, out;
     LONG rc;
 
     memset(p, 0, sizeof(*p));
+    if (mode < 0 || mode >= GI_MODE_COUNT)
+        mode = GI_MODE_SYSTEM;
+    p->mode = mode;
     if (timeout_s < 5)
         timeout_s = 5;
     if (!NameFromLock(GetProgramDir(), (STRPTR)dir, sizeof(dir)))
@@ -72,7 +75,8 @@ int gi_probe_start(struct gi_probe *p, long timeout_s, char *err, size_t errlen)
     snprintf(p->rpath, sizeof(p->rpath), "T:GPUInfo-probe-%08lx.json", (unsigned long)(IPTR)FindTask(NULL));
     DeleteFile((CONST_STRPTR)p->jpath);
     DeleteFile((CONST_STRPTR)p->rpath);
-    snprintf(cmd, sizeof(cmd), "\"%s\" RESULT=\"%s\" JOURNAL=\"%s\"", probe, p->rpath, p->jpath);
+    snprintf(cmd, sizeof(cmd), "\"%s\" RESULT=\"%s\" JOURNAL=\"%s\" SCANOUT=%s", probe, p->rpath, p->jpath,
+             gi_mode_key(mode));
 
     in = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE);
     out = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
@@ -144,7 +148,35 @@ void gi_probe_finish(struct gi_probe *p, gj *report, int cancelled)
     gj_put(r, "waited_ms", gj_int(gi_now_ms() - p->start_ms));
     if (GetVar((CONST_STRPTR)"VirGL-Status", (STRPTR)val, sizeof(val), GVF_GLOBAL_ONLY) >= 0)
         gj_put(r, "virgl_status_after", gj_str(val));
-    gj_put(report, "probe", r);
+    if (p->mode == GI_MODE_SYSTEM)
+        gj_put(report, "probe", r);
+    else
+    {
+        gj *modes = gj_get(report, "probe_modes"), *x, *prev = NULL;
+        if (!modes || modes->type != GJ_ARR)
+            modes = gj_put(report, "probe_modes", gj_arr());
+        gj_put(r, "mode", gj_str(gi_mode_key(p->mode)));
+        /* one run per mode: a new run replaces the old one in place */
+        for (x = modes->first; x; prev = x, x = x->next)
+        {
+            const char *m = gj_get_s(x, "mode");
+            if (m && !strcmp(m, gi_mode_key(p->mode)))
+            {
+                r->next = x->next;
+                if (prev)
+                    prev->next = r;
+                else
+                    modes->first = r;
+                if (modes->last == x)
+                    modes->last = r;
+                x->next = NULL;
+                gj_free(x);
+                break;
+            }
+        }
+        if (!x)
+            gj_push(modes, r);
+    }
     if ((cap = gj_get(report, "capture")))
         gj_put(cap, "probe_run", gj_bool(1));
     if (p->ended)
@@ -154,11 +186,12 @@ void gi_probe_finish(struct gi_probe *p, gj *report, int cancelled)
     }
 }
 
-int gi_probe_run(gj *report, long timeout_s, gi_probe_progress_fn progress, void *ud, char *err, size_t errlen)
+int gi_probe_run(gj *report, long timeout_s, int mode, gi_probe_progress_fn progress, void *ud, char *err,
+                 size_t errlen)
 {
     struct gi_probe p;
     int cancelled = 0;
-    if (!gi_probe_start(&p, timeout_s, err, errlen))
+    if (!gi_probe_start(&p, timeout_s, mode, err, errlen))
         return 0;
     for (;;)
     {

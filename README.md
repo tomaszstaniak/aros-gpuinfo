@@ -14,6 +14,11 @@ as text and as JSON. A separate render test checks the renderer and the way a
 picture reaches the screen, and two reports can be compared to see what
 changed between a good and a bad run.
 
+The OpenGL diagnostics window runs the render test with scan-out on (3 or 2
+buffers) and off, shows the results side by side with what they mean, and
+starts a chosen program with one of those settings. The setting is made for
+that one process only; ENV: and ENVARC: stay as they are.
+
 ## Use
 
 From Workbench, double-click GPUInfo. The window shows the report in
@@ -28,6 +33,8 @@ GPUInfo                                text report
 GPUInfo JSON REPORT=RAM:gpu.json       JSON report to a file
 GPUInfo APP=Program SYMPTOM="what is wrong" STEPS="how" WINDOW
 GPUInfo PROBE JSON REPORT=RAM:gpu.json passive report saved, then the render test
+GPUInfo ALLMODES REPORT=RAM:gpu.txt    render test in the current settings, then scan-out 3, 2, off
+GPUInfo START=SYS:Games/Quake/Quake SCANOUT=OFF
 GPUInfo COMPARE=good.json WITH=bad.json
 ```
 

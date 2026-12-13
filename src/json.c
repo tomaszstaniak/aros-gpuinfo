@@ -77,6 +77,29 @@ gj *gj_strf(const char *fmt, ...)
     return gj_str(buf);
 }
 
+gj *gj_real(double v, int decimals)
+{
+    char buf[64];
+    gj *n;
+    if (decimals < 0)
+        decimals = 0;
+    if (decimals > 6)
+        decimals = 6;
+    if (v != v || v > 1e15 || v < -1e15)
+        return gj_null();
+    snprintf(buf, sizeof(buf), "%.*f", decimals, v);
+    if (!decimals)
+        return gj_int((long long)(v < 0 ? v - 0.5 : v + 0.5));
+    if (!(n = node(GJ_REAL)))
+        return NULL;
+    if (!(n->s = strdup(buf)))
+    {
+        free(n);
+        return NULL;
+    }
+    return n;
+}
+
 gj *gj_arr(void) { return node(GJ_ARR); }
 gj *gj_obj(void) { return node(GJ_OBJ); }
 

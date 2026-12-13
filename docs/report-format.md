@@ -41,7 +41,10 @@ A measured value is an object:
 | `screens` | public screens: size, `depth`, `mode_id`, `mode_name`, `monitor`, `pixel_format`, `bytes_per_pixel`, `bytes_per_row`, `timing` (as graphics.library reports it; no refresh rate), `driver`, `driver_name`, `display` |
 | `sensors` | `status`, `association_method`, `objects`: `id`, `name`, `hardware_name`, `class`, `monitors` (what the provider says it measures), `association` (`relation` or `none`), `exposed_by`, `entries` |
 | `components` | `loaded` (libraries and HIDD modules in memory with their version), `files` (graphics files on disk with size, date and `$VER`) |
-| `probe` | the render test, when it ran: `status` (`pass`, `fail`, `no_context`, `incomplete`), `scope`, GL strings and limits of the test's own context, `tests` (`name`, `stage`, `result`, `detail`, `expected`, `actual`, `at`), `journal`, `virgl_status_after` |
+| `probe` | the render test in the current settings, when it ran: `status` (`pass`, `fail`, `no_context`, `incomplete`), `mode` (`system`), `env_system`, `env_set_for_test`, `env_seen_by_mesa` (the scan-out variables in ENV:, set for the test, and as `GetVar()` returns them in the test process), `scope`, GL strings and limits of the test's own context, `scanout` and `scanout_at_end` (`query`, `gallium_library`, `active`, `buffers`, `on_plane`, `swaps`, `no_wait`, from gallium.library 26.1 or later), `tests` (`name`, `stage`, `result` `pass`, `fail`, `skip` or `inconclusive`, `detail`, `expected`, `actual`, `at`; `resize-cycles` has `steps`, `frame-time` has `frame_ms_avg`, `frame_ms_min`, `frame_ms_max`, `frame_ms_p95` and `ms_per_frame`), `journal`, `virgl_status_after` |
+| `probe_modes` | the render test in other modes, each shaped like `probe` with `mode` `scanout3`, `scanout2` or `off`; one entry per mode |
+| `probe_modes_note` | why the other modes were not run, when GPUInfo decided they could not differ |
+| `render_diagnosis` | what the runs say together, rebuilt on every analysis: `code`, `severity`, `text`. Codes: `SCANOUT_SUSPECTED`, `WINDOW_WRONG_WITHOUT_SCANOUT`, `RENDERING_WRONG_ALL_MODES`, `RENDERING_DIFFERS_BY_MODE`, `SCANOUT_UNVERIFIED`, `SCANOUT_NOT_USED`, `ALL_MODES_PASS`, `PRESENTATION_ON_PLANE`, `MODE_RUN_INCOMPLETE`, `FRAME_TIMES` |
 | `collection` | each step with `status`, `ms` and a note |
 
 ## Sensor entries
