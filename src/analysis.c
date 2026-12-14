@@ -254,6 +254,7 @@ static long long entry_by_id(const gj *s, const char *id, int *found)
 static void check_sensors(const gj *r, gj *w)
 {
     const gj *sens = gj_get(r, "sensors"), *objs, *s;
+    int unassigned = 0;
     objs = gj_get(sens, "objects");
     for (s = objs ? objs->first : NULL; s; s = s->next)
     {
@@ -278,8 +279,7 @@ static void check_sensors(const gj *r, gj *w)
             continue;
         }
         if (assoc && !strcmp(assoc, "none"))
-            warn(w, "SENSOR_UNASSIGNED", "info", gj_get_s(s, "id"),
-                 "%s declares no device it measures; it is listed as unassigned.", sname);
+            unassigned++;
         for (e = entries ? entries->first : NULL; e; e = e->next)
         {
             long long value = 0, max = 0, min = 0;
@@ -315,6 +315,11 @@ static void check_sensors(const gj *r, gj *w)
             warn(w, "SENSOR_ENTRY_UNANSWERED", "info", gj_get_s(s, "id"),
                  "%s: %d of its entries did not answer.", sname, unanswered);
     }
+    if (unassigned)
+        warn(w, "SENSOR_UNASSIGNED", "info", NULL,
+             "%d sensor object%s declare%s no device %s measure%s (for example ACPI zones of the board); they "
+             "are listed as unassigned.", unassigned, unassigned == 1 ? "" : "s", unassigned == 1 ? "s" : "",
+             unassigned == 1 ? "it" : "they", unassigned == 1 ? "s" : "");
 }
 
 static void check_virgl(const gj *r, gj *w)
@@ -574,6 +579,7 @@ static void modes_list(char *out, size_t n, const struct runinfo *ri, int count,
 static int pick_scan_fail(const struct runinfo *r) { return r->done && r->scanout == 1 && r->win_fail; }
 static int pick_scan_pass(const struct runinfo *r) { return r->done && r->scanout == 1 && !r->win_fail && !r->win_inconclusive; }
 static int pick_done(const struct runinfo *r) { return !r->done; }
+static int pick_scan_plane(const struct runinfo *r) { return r->done && r->scanout == 1 && r->win_inconclusive; }
 
 static void diag(gj *d, gj *w, const char *code, const char *sev, const char *fmt, ...)
     __attribute__((format(printf, 5, 6)));
@@ -671,6 +677,14 @@ static void diagnose(gj *r, gj *w)
              "The window showed wrong pixels with scan-out off. Check the copy from OpenGL to the window.");
     else if (verified_pass == n && plain_pass && scan_done)
         diag(d, NULL, "ALL_MODES_PASS", "info", "All tested modes passed.");
+    else if (plain_pass && !plain_fail && scan_done && !scan_fail)
+    {
+        modes_list(list, sizeof(list), ri, n, pick_scan_plane);
+        diag(d, w, "SCANOUT_CHECK_BY_EYE", "info",
+             "Without scan-out the window is right. With scan-out (%s) a hardware plane shows it, so GPUInfo "
+             "cannot read the picture. If a program looks wrong only with scan-out, start it with scan-out off "
+             "(OpenGL diagnostics, Start program).", list[0] ? list : "on");
+    }
     else
         diag(d, NULL, "SCANOUT_UNVERIFIED", "info",
              "GPUInfo could not verify the picture with scan-out both on and off. "
@@ -740,7 +754,7 @@ static void summary(gj *r, gj *sum)
         gj_get_i(s, "height", &hv);
         gj_get_i(s, "depth", &dv);
         long long rr = 0;
-        char hz[40] = "";
+        char hz[72] = "";
         if (gj_get_i(gj_get(s, "timing"), "refresh_mhz", &rr) && rr > 0)
         {
             const gj *sy = gj_get(gj_get(s, "timing"), "sync");
@@ -754,6 +768,15 @@ static void summary(gj *r, gj *sum)
             gi_format_mhz(hz + 2, sizeof(hz) - 10, rr);
             if (ht == hd && vt == vd)
                 strncat(hz, " nominal", sizeof(hz) - strlen(hz) - 1);
+        }
+        {
+            long long mr = 0;
+            if (gj_get_i(gj_get(gj_get(s, "timing"), "measured"), "refresh_mhz", &mr) && mr > 0)
+            {
+                char m[24];
+                gi_format_mhz(m, sizeof(m), mr);
+                snprintf(hz + strlen(hz), sizeof(hz) - strlen(hz), " (%s counted)", m);
+            }
         }
         gj_push(sum, gj_strf("Desktop %lldx%lld, %lld bit%s, %s, driver %s", wv, hv, dv, hz,
                              nz(gj_get_s(s, "pixel_format"), "?"), nz(gj_get_s(s, "driver_name"), "unknown")));

@@ -252,10 +252,13 @@ gj *gj_get(const gj *obj, const char *key)
     gj *c;
     if (!obj || obj->type != GJ_OBJ || !key)
         return NULL;
+    gj *found = NULL;
+    /* the last of repeated keys wins, as in most JSON readers (reports
+       of GPUInfo 0.1 to 0.3.0-r1 wrote a screen's "driver" twice) */
     for (c = obj->first; c; c = c->next)
         if (c->key && !strcmp(c->key, key))
-            return c;
-    return NULL;
+            found = c;
+    return found;
 }
 
 gj *gj_path(const gj *root, const char *dotted)

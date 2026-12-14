@@ -629,12 +629,16 @@ static void check_memory(const gj *drv, gj *w)
     (void)hf;
     if (ht && hat && at > total && total > 0)
     {
+        char a[32], b[32];
         gj *v = gj_obj();
         gj_set_int(v, "total", total);
         gj_set_int(v, "addressable_total", at);
-        gi_warning(w, "GFX_MEMORY_ADDRESSABLE_ABOVE_TOTAL", "warning", id, v,
-                   "%s reports more CPU-addressable video memory (%lld) than video memory in total (%lld).", name,
-                   at, total);
+        gi_format_bytes(a, sizeof(a), at);
+        gi_format_bytes(b, sizeof(b), total);
+        gi_warning(w, "GFX_MEMORY_ADDRESSABLE_ABOVE_TOTAL", "info", id, v,
+                   "%s reports %s of addressable memory and %s of video memory. Drivers fill the addressable "
+                   "value differently (nvgfx gives the size of the GPU's system memory window), so it is not "
+                   "video memory.", name, a, b);
     }
     if (hat && haf && af > at)
     {
@@ -692,7 +696,9 @@ static void check_reference(const gj *r, const gj *d, gj *w)
             if (!p->s || !gj_get_s(d, "address") || strcmp(p->s, gj_get_s(d, "address")))
                 continue;
             total = mem_value(gj_get(x, "memory"), "total", &have);
-            if (have && refmib > 0 && total > 0 && total / (1024 * 1024) != refmib)
+            /* drivers report usable memory, a little below the chips' size */
+            if (have && refmib > 0 && total > 0 &&
+                (total / (1024 * 1024) > refmib + refmib / 20 || total / (1024 * 1024) < refmib - refmib / 20))
             {
                 gj *v = gj_obj();
                 gj_set_int(v, "driver_total_bytes", total);

@@ -172,7 +172,7 @@ static void add_screen(struct gi_coll *c, gj *list, struct scr_info *si, int fro
             const struct gi_objref *r = gi_find_ref(c->drivers, c->ndrivers, gfx);
             IPTR nm = 0;
             OOP_GetAttr(gfx, aHidd_Name, &nm);
-            gj_set(e, "driver", r ? gj_str(r->id) : gj_null());
+            gj_put(e, "driver", r ? gj_str(r->id) : gj_null());
             gj_set(e, "driver_name", nm ? gi_safe_str((const char *)nm, 64) : gj_null());
             if (r)
                 gj_push(gj_get(r->node, "screens") ? gj_get(r->node, "screens") : gj_set_arr(r->node, "screens"),

@@ -894,6 +894,59 @@ static void test_screen_geometry(void)
     gj_free(r);
 }
 
+/* Cases from the first GTX 980 report (2026-12-14), rebuilt as synthetic data */
+static void test_tester_20261214(void)
+{
+    struct gi_fact f[GI_MAX_FACTS];
+    int n, i, screen = 0;
+    static const char *probe_tmpl = "{\"mode\": \"%s\", \"status\": \"pass\", \"scanout\": {\"query\": \"ok\", "
+        "\"active\": %s, \"on_plane\": %s}, \"tests\": [{\"name\": \"presentation\", \"result\": \"%s\"}, "
+        "{\"name\": \"resize-cycles\", \"result\": \"%s\"}, {\"name\": \"frame-sequence\", \"result\": \"%s\"}]}";
+    char on[400], off[400], buf[1600];
+    gj *r;
+    /* the screen's driver written twice, null first: the last one counts */
+    r = mk("{\"pci\": {\"status\": \"ok\", \"display_controllers\": [{\"address\": \"01:00.0\", \"drivers\": "
+           "[\"NVGfx (driver:1)\"]}]}, \"drivers\": [{\"id\": \"driver:1\", \"name\": \"NVGfx\", \"pci\": "
+           "[\"01:00.0\"]}], \"screens\": [{\"public_name\": \"Workbench\", \"default\": true, \"width\": 1920, "
+           "\"height\": 1080, \"depth\": 24, \"driver\": null, \"driver\": \"driver:1\"}]}");
+    n = gi_adapter_facts(r, 0, f, GI_MAX_FACTS);
+    for (i = 0; i < n; i++)
+        if (!strcmp(f[i].label, "Screen") && strstr(f[i].value, "1920x1080"))
+            screen = 1;
+    CHECK(screen, "repeated key: the screen is tied to the card");
+    gj_free(r);
+
+    /* scan-out on a plane (inconclusive), scan-out off passes */
+    snprintf(on, sizeof(on), probe_tmpl, "system", "true", "true", "inconclusive", "inconclusive", "inconclusive");
+    snprintf(off, sizeof(off), probe_tmpl, "off", "false", "false", "pass", "pass", "pass");
+    snprintf(buf, sizeof(buf), "{\"probe\": %s, \"probe_modes\": [%s]}", on, off);
+    r = mk(buf);
+    {
+        const gj *d = gj_get(r, "render_diagnosis"), *x;
+        int eye = 0, unverified = 0;
+        for (x = d ? d->first : NULL; x; x = x->next)
+        {
+            if (!strcmp(gj_get_s(x, "code"), "SCANOUT_CHECK_BY_EYE"))
+                eye = 1;
+            if (!strcmp(gj_get_s(x, "code"), "SCANOUT_UNVERIFIED"))
+                unverified = 1;
+        }
+        CHECK(eye && !unverified, "plane with scan-out, right without: check by eye, not 'could not verify'");
+    }
+    gj_free(r);
+
+    /* usable memory a little below the reference size is not reported */
+    r = mk("{\"pci\": {\"status\": \"ok\", \"display_controllers\": [{\"address\": \"01:00.0\", \"reference\": "
+           "{\"fields\": {\"memory_size_mib\": \"4096\"}}}]}, \"drivers\": [{\"id\": \"driver:1\", \"pci\": [\"01:00.0\"], "
+           "\"memory\": {\"total\": {\"value\": 4286492672, \"status\": \"ok\"}, \"addressable_total\": {\"value\": "
+           "1099511308288, \"status\": \"ok\"}}}]}");
+    CHECK(!warning(r, "MEMORY_DIFFERS_FROM_REFERENCE"), "4087.9 MiB against 4096 MiB: no note");
+    CHECK(warning(r, "GFX_MEMORY_ADDRESSABLE_ABOVE_TOTAL") &&
+          !strcmp(gj_get_s(warning(r, "GFX_MEMORY_ADDRESSABLE_ABOVE_TOTAL"), "severity"), "info"),
+          "nvgfx GART size as addressable memory: a note, not a warning");
+    gj_free(r);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "tests/fixtures";
@@ -913,6 +966,7 @@ int main(int argc, char **argv)
     test_specdb();
     test_old_reports();
     test_screen_geometry();
+    test_tester_20261214();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
