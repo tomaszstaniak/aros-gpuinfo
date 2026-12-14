@@ -300,6 +300,81 @@ static const gj *diagnosis(const gj *r, const char *code)
     return NULL;
 }
 
+static gj *mode_test(gj *run, const char *name)
+{
+    gj *t;
+    for (t = gj_get(run, "tests")->first; t; t = t->next)
+        if (!strcmp(gj_get_s(t, "name"), name))
+            return t;
+    return NULL;
+}
+
+static void test_mode_evidence(void)
+{
+    gj *r = load("synthetic-plane-single.json");
+    gj *modes = gj_set_arr(r, "probe_modes");
+    gj *off = gj_push(modes, gj_obj());
+    gj_set_str(off, "mode", "off");
+    gj_set_str(off, "status", "incomplete");
+    gi_analyse(r);
+    CHECK(diagnosis(r, "MODE_RUN_INCOMPLETE") && !diagnosis(r, "ALL_MODES_PASS"),
+          "unreadable plane and timed out off run cannot pass");
+    CHECK(diagnosis(r, "SCANOUT_UNVERIFIED"), "missing control run leaves scan-out unverified");
+    gj_free(r);
+
+    r = load("synthetic-scanout-modes.json");
+    modes = gj_get(r, "probe_modes");
+    off = modes->last;
+    gj_put(mode_test(off, "presentation"), "result", gj_str("skip"));
+    gi_analyse(r);
+    CHECK(!diagnosis(r, "SCANOUT_SUSPECTED") && diagnosis(r, "SCANOUT_UNVERIFIED"),
+          "skipped window check cannot confirm a workaround");
+    gj_put(mode_test(off, "presentation"), "result", gj_str("pass"));
+    gj_put(mode_test(off, "resize-cycles"), "result", gj_str("inconclusive"));
+    gi_analyse(r);
+    CHECK(!diagnosis(r, "SCANOUT_SUSPECTED"), "inconclusive off run cannot prove good presentation");
+    gj_put(mode_test(off, "resize-cycles"), "result", gj_str("pass"));
+    gj_remove(gj_get(off, "scanout"), "active");
+    gi_analyse(r);
+    CHECK(!diagnosis(r, "SCANOUT_SUSPECTED"), "unknown scan-out state is not off");
+    gj_free(r);
+
+    r = load("synthetic-scanout-modes.json");
+    gj *run = gj_get(r, "probe");
+    gj *step = gj_push(gj_set_arr(mode_test(run, "resize-cycles"), "steps"), gj_obj());
+    gj_set_str(step, "gl", "86% of the pixels are wrong");
+    gj_set_str(step, "window", "100% of the pixels are wrong");
+    gi_analyse(r);
+    CHECK(diagnosis(r, "RENDERING_DIFFERS_BY_MODE") && !diagnosis(r, "SCANOUT_SUSPECTED"),
+          "failed GL readback during resize takes precedence over window mismatch");
+    gj_free(r);
+
+    r = load("synthetic-scanout-modes.json");
+    run = gj_get(r, "probe");
+    gj *good = gj_clone(gj_get(r, "probe_modes")->last);
+    gj_remove(r, "probe_modes");
+    gj_push(gj_set_arr(r, "probe_modes"), good);
+    gj_remove(run, "first_failure");
+    gj_remove(mode_test(run, "resize-cycles"), "detail");
+    gj_put(run, "status", gj_str("pass"));
+    gj_put(mode_test(run, "resize-cycles"), "result", gj_str("pass"));
+    gi_analyse(r);
+    CHECK(diagnosis(r, "ALL_MODES_PASS"), "two complete readable runs pass");
+    gj_put(mode_test(run, "presentation"), "stage", gj_str("readback"));
+    gj_put(mode_test(run, "presentation"), "result", gj_str("fail"));
+    gj_put(run, "status", gj_str("fail"));
+    gi_analyse(r);
+    CHECK(diagnosis(r, "RENDERING_DIFFERS_BY_MODE") && !diagnosis(r, "SCANOUT_SUSPECTED"),
+          "GL mismatch before swap cannot implicate scan-out");
+    gj_put(mode_test(run, "presentation"), "stage", gj_str("presentation"));
+    gj_put(mode_test(run, "presentation"), "result", gj_str("pass"));
+    gj_put(run, "status", gj_str("pass"));
+    gj_put(good, "status", gj_str("incomplete"));
+    gi_analyse(r);
+    CHECK(!diagnosis(r, "ALL_MODES_PASS"), "a partial comparison cannot pass");
+    gj_free(r);
+}
+
 static void test_modes(void)
 {
     gj *r, *o;
@@ -372,6 +447,7 @@ int main(int argc, char **argv)
     test_compare();
     test_virgl_counters();
     test_modes();
+    test_mode_evidence();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

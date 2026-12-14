@@ -590,9 +590,12 @@ static const char *window_unreadable(struct Window *win)
 static unsigned char *read_window(struct Window *win, int w, int h)
 {
     unsigned char *buf = calloc(1, (size_t)w * h * 4);
-    if (buf)
-        ReadPixelArray(buf, 0, 0, (UWORD)(w * 4), win->RPort, win->BorderLeft, win->BorderTop, (UWORD)w, (UWORD)h,
-                       RECTFMT_RGBA);
+    if (buf && ReadPixelArray(buf, 0, 0, (UWORD)(w * 4), win->RPort, win->BorderLeft, win->BorderTop, (UWORD)w, (UWORD)h,
+                              RECTFMT_RGBA) != (ULONG)w * h)
+    {
+        free(buf);
+        return NULL;
+    }
     return buf;
 }
 
@@ -613,12 +616,12 @@ static int tag_of(int k)
     return t[k & 7];
 }
 
-static void draw_pattern(int w, int h, int k)
+static int draw_pattern(int w, int h, int k)
 {
     unsigned char *buf = malloc((size_t)w * h * 4);
     int x, gy;
     if (!buf)
-        return;
+        return 0;
     for (gy = 0; gy < h; gy++)
     {
         int y = h - 1 - gy;
@@ -639,6 +642,7 @@ static void draw_pattern(int w, int h, int k)
     glDrawPixels(w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     free(buf);
+    return 1;
 }
 
 struct pstat
@@ -727,6 +731,7 @@ static void test_presentation(struct Window *win, GLAContext ctx, int w, int h)
     if (!ok)
     {
         set_expect(t, e, a, w / 2, h / 2);
+        gj_put(t, "stage", gj_str("readback"));
         test_end(t, 0, "the GL buffer itself is wrong before presenting (%d,%d,%d)", a.r, a.g, a.b);
         return;
     }
@@ -739,9 +744,14 @@ static void test_presentation(struct Window *win, GLAContext ctx, int w, int h)
         test_skip(t, why);
         return;
     }
+    if (so.on_plane)
+    {
+        test_inconclusive(t, plane_note);
+        return;
+    }
     if (!(buf = read_window(win, w, h)))
     {
-        test_skip(t, "out of memory");
+        test_skip(t, "could not read the entire window");
         return;
     }
     {
@@ -757,11 +767,6 @@ static void test_presentation(struct Window *win, GLAContext ctx, int w, int h)
                 set_expect(t, e, s, pts[i][0], pts[i][1]);
                 gj_set_str(t, "readback", "correct");
                 free(buf);
-                if (so.on_plane)
-                {
-                    test_inconclusive(t, plane_note);
-                    return;
-                }
                 test_end(t, 0, "OpenGL read back the right colour but the window shows %d,%d,%d at %d,%d: "
                          "the picture is lost or changed on its way to the screen%s", s.r, s.g, s.b, pts[i][0],
                          pts[i][1], so.active ? " (scan-out framebuffer, composited)" : "");
@@ -770,7 +775,7 @@ static void test_presentation(struct Window *win, GLAContext ctx, int w, int h)
         }
     }
     free(buf);
-    test_end(t, 1, so.active ? (so.on_plane ? "scan-out on a hardware plane" : "scan-out, composited") : NULL);
+    test_end(t, 1, so.active ? "scan-out, composited" : NULL);
 }
 
 static int wait_newsize(struct Window *win, int ms)
@@ -872,7 +877,8 @@ static void test_resize_twice(struct Window *win, GLAContext ctx, int *w, int *h
         }
         if (pass == 1)
             clear(0, 0, 0);
-        draw_pattern(nw, nh, pass);
+        if (!draw_pattern(nw, nh, pass))
+            break;
         glFinish();
         if (!(buf = malloc((size_t)nw * nh * 4)))
             break;
@@ -900,7 +906,9 @@ static void test_resize_twice(struct Window *win, GLAContext ctx, int *w, int *h
     }
     *w = nw;
     *h = nh;
-    if (bad == 1)
+    if (pass < 2 && !bad)
+        test_skip(t, "out of memory");
+    else if (bad == 1 && pass == 2)
         test_end(t, 0, "after two resizes with no frame between, the first glDrawPixels went to a buffer of the "
                  "old size (%s). With glClear first the frame was right", first);
     else if (bad)
@@ -917,7 +925,7 @@ static void test_resize_cycles(struct Window *win, GLAContext ctx, int *w, int *
     static const int sizes[][2] = { { 136, 88 }, { 111, 73 }, { 171, 109 }, { 96, 64 }, { 109, 71 }, { 150, 120 },
                                     { 96, 64 } };
     gj *t = test_begin("resize-cycles", "presentation"), *steps = gj_set_arr(t, "steps");
-    const char *why = window_unreadable(win);
+    const char *why = NULL;
     int tol = GetBitMapAttr(win->RPort->BitMap, BMA_DEPTH) <= 16 ? 8 : 3;
     int i, nw = *w, nh = *h, gl_bad = 0, win_bad = 0, inconclusive = 0;
     char first[240] = "", d[160];
@@ -931,13 +939,15 @@ static void test_resize_cycles(struct Window *win, GLAContext ctx, int *w, int *
         if (!resize_to(win, ctx, sizes[i][0], sizes[i][1], &nw, &nh))
         {
             gj_set_str(st, "size", "not resized");
-            if (!first[0])
-                snprintf(first, sizeof(first), "step %d: the window could not be resized", i + 1);
-            win_bad++;
+            why = "the window could not be resized";
             break;
         }
         gj_set(st, "size", gj_strf("%dx%d", nw, nh));
-        draw_pattern(nw, nh, i);
+        if (!draw_pattern(nw, nh, i))
+        {
+            why = "out of memory";
+            break;
+        }
         glFinish();
         if ((buf = malloc((size_t)nw * nh * 4)))
         {
@@ -950,17 +960,24 @@ static void test_resize_cycles(struct Window *win, GLAContext ctx, int *w, int *
             gj_set_str(st, "gl", d);
             if (ps.bad)
             {
-                gl_bad++;
-                if (!first[0])
+                if (!gl_bad++)
                     snprintf(first, sizeof(first), "step %d (%dx%d), OpenGL buffer: %s", i + 1, nw, nh, d);
             }
+        }
+        else
+        {
+            why = "out of memory";
+            break;
         }
         glASwapBuffers(ctx);
         glFinish();
         Delay(3);
         so = read_scanout(win, gj_set_obj(st, "scanout"));
-        if (why)
+        if ((why = window_unreadable(win)))
+        {
             gj_set_str(st, "window", why);
+            break;
+        }
         else if (so.on_plane)
         {
             gj_set_str(st, "window", "hardware plane, not readable");
@@ -979,16 +996,22 @@ static void test_resize_cycles(struct Window *win, GLAContext ctx, int *w, int *
                     snprintf(first, sizeof(first), "step %d (%dx%d), window: %s", i + 1, nw, nh, d);
             }
         }
+        else
+        {
+            why = "could not read the entire window";
+            break;
+        }
     }
     *w = nw;
     *h = nh;
+    if (gl_bad)
+        gj_put(t, "stage", gj_str("readback"));
     if (gl_bad || win_bad)
         test_end(t, 0, "%s", first);
-    else if (inconclusive)
-        test_inconclusive(t, "the OpenGL buffer was right after every resize; the window is on a hardware plane and "
-                          "cannot be read");
     else if (why)
-        test_end(t, 1, "the OpenGL buffer was right after every resize; the window was not read (%s)", why);
+        test_skip(t, why);
+    else if (inconclusive)
+        test_inconclusive(t, plane_note);
     else
         test_end(t, 1, "%d resizes, buffer and window right each time", i);
 }
@@ -1018,7 +1041,8 @@ static void test_frame_sequence(struct Window *win, GLAContext ctx, int w, int h
     {
         struct pstat ps;
         unsigned char *buf;
-        draw_pattern(w, h, k);
+        if (!draw_pattern(w, h, k))
+            break;
         glASwapBuffers(ctx);
         glFinish();
         Delay(3);
@@ -1048,6 +1072,8 @@ static void test_frame_sequence(struct Window *win, GLAContext ctx, int w, int h
         test_end(t, 0, "the window showed the previous frame after %d of %d swaps", late, k);
     else if (other)
         test_end(t, 0, "%s", first);
+    else if (k < 6)
+        test_skip(t, "could not draw or read every frame");
     else
         test_end(t, 1, "%d frames, each shown after its swap", k);
 }

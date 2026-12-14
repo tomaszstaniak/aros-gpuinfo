@@ -72,6 +72,12 @@ the driver started: `Counter set`, `Driver started` (minutes since
 only added at the end. They describe what the guest sent and saw; a command
 handed to the host is not work the GPU finished.
 
+A scan-out comparison needs a readable window with scan-out confirmed off
+before it can suggest a workaround. A missing state, skipped check or
+inconclusive picture cannot establish that the window was correct.
+A GL mismatch before presentation or during resize has stage `readback`
+and takes precedence over a window mismatch.
+
 ## Comparison
 
 `GPUInfo COMPARE=a.json WITH=b.json JSON` writes `"schema":

@@ -781,7 +781,14 @@ static void start_queue(const int *modes, int n, int all)
     G.qi = 0;
     G.qall = all;
     if (start_mode(G.queue[G.qi]))
+    {
+        if (all)
+        {
+            gj_remove(G.snap, "probe_modes");
+            gj_remove(G.snap, "probe_modes_note");
+        }
         G.qi++;
+    }
     else
         G.qn = 0;
 }

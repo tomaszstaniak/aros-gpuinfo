@@ -511,6 +511,9 @@ static void run_info(const gj *run, struct runinfo *ri)
     static const char *const win_tests[] = { "presentation", "resize-cycles", "frame-sequence", NULL };
     const char *st = gj_get_s(run, "status");
     const gj *t, *tests = gj_get(run, "tests");
+    const gj *steps = gj_get(find_test_named(run, "resize-cycles"), "steps");
+    const gj *active = gj_path(run, "scanout.active");
+    const char *query = gj_get_s(gj_get(run, "scanout"), "query");
     int i;
     memset(ri, 0, sizeof(*ri));
     ri->run = run;
@@ -523,6 +526,13 @@ static void run_info(const gj *run, struct runinfo *ri)
         if (stage && !strcmp(stage, "readback") && res && !strcmp(res, "fail"))
             ri->render_ok = 0;
     }
+    /* Older probes grouped GL and window mismatches under presentation. */
+    for (t = steps ? steps->first : NULL; t; t = t->next)
+    {
+        const char *gl = gj_get_s(t, "gl");
+        if (gl && strcmp(gl, "ok"))
+            ri->render_ok = 0;
+    }
     for (i = 0; win_tests[i]; i++)
     {
         const char *res = gj_get_s(find_test_named(run, win_tests[i]), "result");
@@ -532,10 +542,11 @@ static void run_info(const gj *run, struct runinfo *ri)
                 snprintf(ri->fail_test, sizeof(ri->fail_test), "%s", win_tests[i]);
             ri->win_fail = 1;
         }
-        else if (res && !strcmp(res, "inconclusive"))
+        else if (!res || strcmp(res, "pass"))
             ri->win_inconclusive = 1;
     }
-    ri->scanout = gj_is_true(gj_path(run, "scanout.active"));
+    ri->scanout = query && !strcmp(query, "ok") && active && active->type == GJ_BOOL
+                      ? gj_is_true(active) : -1;
     ri->plane = gj_is_true(gj_path(run, "scanout.on_plane"));
     ri->frame = frame_centi_ms(run);
 }
@@ -553,8 +564,8 @@ static void modes_list(char *out, size_t n, const struct runinfo *ri, int count,
     }
 }
 
-static int pick_scan_fail(const struct runinfo *r) { return r->done && r->scanout && r->win_fail; }
-static int pick_scan_pass(const struct runinfo *r) { return r->done && r->scanout && !r->win_fail && !r->win_inconclusive; }
+static int pick_scan_fail(const struct runinfo *r) { return r->done && r->scanout == 1 && r->win_fail; }
+static int pick_scan_pass(const struct runinfo *r) { return r->done && r->scanout == 1 && !r->win_fail && !r->win_inconclusive; }
 static int pick_done(const struct runinfo *r) { return !r->done; }
 
 static void diag(gj *d, gj *w, const char *code, const char *sev, const char *fmt, ...)
@@ -582,7 +593,7 @@ static void diagnose(gj *r, gj *w)
     struct runinfo ri[1 + 8];
     const gj *p = gj_get(r, "probe"), *modes = gj_get(r, "probe_modes"), *x;
     gj *d;
-    int n = 0, i, plain_done = 0, plain_fail = 0, scan_done = 0, scan_fail = 0, scan_inconc = 0, render_bad = 0,
+    int n = 0, i, plain_pass = 0, plain_fail = 0, scan_done = 0, scan_fail = 0, verified_pass = 0, render_bad = 0,
         render_runs = 0;
     char list[300], list2[300];
     if (!p && !modes)
@@ -599,22 +610,26 @@ static void diagnose(gj *r, gj *w)
         render_runs++;
         if (!ri[i].render_ok)
             render_bad++;
+        if (ri[i].scanout < 0)
+            continue;
+        if (!ri[i].win_inconclusive && !ri[i].win_fail && !strcmp(gj_get_s(ri[i].run, "status"), "pass"))
+        {
+            verified_pass++;
+            if (!ri[i].scanout)
+                plain_pass++;
+        }
         if (ri[i].scanout)
         {
             scan_done++;
             scan_fail += ri[i].win_fail;
-            scan_inconc += ri[i].win_inconclusive && !ri[i].win_fail;
         }
         else
-        {
-            plain_done++;
             plain_fail += ri[i].win_fail;
-        }
     }
 
     if (n == 1)
     {
-        if (ri[0].done && ri[0].plane && ri[0].win_inconclusive)
+        if (ri[0].render_ok && ri[0].plane && ri[0].win_inconclusive)
             diag(d, NULL, "PRESENTATION_ON_PLANE", "info",
                  "The test window was shown by a hardware plane (scan-out). GPUInfo cannot read that picture, so "
                  "the window checks are inconclusive. Compare the modes in OpenGL diagnostics.");
@@ -629,16 +644,13 @@ static void diagnose(gj *r, gj *w)
 
     if (render_bad == render_runs)
         diag(d, w, "RENDERING_WRONG_ALL_MODES", "warning",
-             "Rendering is wrong in every mode, also without scan-out. The fault is in the renderer (Mesa or the "
-             "driver), not in how the picture reaches the screen.");
+             "OpenGL read back wrong pixels in every completed run. Check rendering before comparing windows.");
     else if (render_bad)
         diag(d, w, "RENDERING_DIFFERS_BY_MODE", "warning",
-             "OpenGL read back wrong pixels in some modes only. See the render test section for the modes.");
-
-    if (!scan_done)
-        diag(d, NULL, "SCANOUT_NOT_USED", "info",
-             "Scan-out was not used in any mode. The modes cannot differ on this screen.");
-    else if (scan_fail && plain_done && !plain_fail)
+             "OpenGL read back wrong pixels in some completed runs. See the render test section for the modes.");
+    else if (!scan_done && plain_pass == n)
+        diag(d, NULL, "SCANOUT_NOT_USED", "info", "No test window used scan-out.");
+    else if (scan_fail && plain_pass && !plain_fail)
     {
         modes_list(list, sizeof(list), ri, n, pick_scan_fail);
         modes_list(list2, sizeof(list2), ri, n, pick_scan_pass);
@@ -649,14 +661,13 @@ static void diagnose(gj *r, gj *w)
     }
     else if (plain_fail)
         diag(d, w, "WINDOW_WRONG_WITHOUT_SCANOUT", "warning",
-             "The window shows wrong pictures also without scan-out. The fault is between OpenGL and the window "
-             "(the copy to the screen), not in scan-out.");
-    else if (scan_inconc && plain_done)
-        diag(d, NULL, "SCANOUT_UNVERIFIED", "info",
-             "With scan-out the picture is on a hardware plane and GPUInfo cannot read it. Without scan-out the "
-             "window is right. If a program shows faults only with scan-out on, start it with scan-out off.");
-    else if (!render_bad)
+             "The window showed wrong pixels with scan-out off. Check the copy from OpenGL to the window.");
+    else if (verified_pass == n && plain_pass && scan_done)
         diag(d, NULL, "ALL_MODES_PASS", "info", "All tested modes passed.");
+    else
+        diag(d, NULL, "SCANOUT_UNVERIFIED", "info",
+             "GPUInfo could not verify the picture with scan-out both on and off. "
+             "Compare the program in both modes visually.");
 
     {
         char t[400];
