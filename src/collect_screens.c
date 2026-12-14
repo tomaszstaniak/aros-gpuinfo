@@ -8,6 +8,8 @@
 #include "collect.h"
 #include "gpuinfo.h"
 
+#include <intuition/monitorclass.h>
+
 #include <stdio.h>
 #include <string.h>
 
@@ -25,6 +27,42 @@ static const char *pixfmt_name(IPTR f)
     };
     return f < sizeof(names) / sizeof(names[0]) ? names[f] : "other";
 }
+
+#if GI_HAVE_DISPLAY_CLASS
+/* The refresh rate the display really runs at, from the driver's frame
+   counter over half a second. Independent of the mode figures. Drivers
+   that do not count return 0, and nothing is measured. */
+static void measure_vblank(OOP_Object *disp, gj *timing)
+{
+    IPTR a = 0, b = 0;
+    long t0, t1;
+    gj *m;
+    OOP_GetAttr(disp, aHidd_Display_VBlankCount, &a);
+    if (!a)
+    {
+        gj_set(timing, "measured", gi_meas_none("unavailable", "the driver does not count frames", NULL));
+        return;
+    }
+    t0 = gi_now_ms();
+    Delay(25);
+    OOP_GetAttr(disp, aHidd_Display_VBlankCount, &b);
+    t1 = gi_now_ms();
+    m = gj_set_obj(timing, "measured");
+    gj_set_str(m, "source", "display frame counter (VBlankCount) over about 0.5 s");
+    gj_set_int(m, "frames", (long long)(ULONG)(b - a));
+    gj_set_int(m, "interval_ms", t1 - t0);
+    if (t1 > t0 && b > a)
+    {
+        gj_set_str(m, "status", "ok");
+        gj_set_int(m, "refresh_mhz", (long long)((unsigned long long)(ULONG)(b - a) * 1000000ull / (unsigned long long)(t1 - t0)));
+    }
+    else
+    {
+        gj_set_str(m, "status", "unavailable");
+        gj_set_str(m, "reason", "the counter did not advance");
+    }
+}
+#endif
 
 struct scr_info
 {
@@ -70,10 +108,18 @@ static void add_screen(struct gi_coll *c, gj *list, struct scr_info *si, int fro
                 gj_set(e, "monitor", gi_safe_str((const char *)mi.Mspc->ms_Node.xln_Name, 48));
             gj_set_int(timing, "total_rows", mi.TotalRows);
             gj_set_int(timing, "total_colorclocks", mi.TotalColorClocks);
-            gj_set_str(timing, "source", "graphics.library DTAG_MNTR; refresh rate is not reported by this interface");
+            gj_set_str(timing, "source", "graphics.library DTAG_MNTR and DTAG_DISP; the system computes them from the driver's sync");
         }
         else
             gj_set_str(timing, "status", "unavailable");
+        {
+            struct DisplayInfo dinfo;
+            if (GetDisplayInfoData(NULL, (UBYTE *)&dinfo, sizeof(dinfo), DTAG_DISP, modeid) > 0)
+            {
+                gj_set_int(timing, "pixel_speed_ns", dinfo.PixelSpeed);
+                gj_set(timing, "property_flags", gj_strf("0x%08lx", (unsigned long)dinfo.PropertyFlags));
+            }
+        }
     }
 
     if (CyberGfxBase && GetCyberMapAttr(bm, CYBRMATTR_ISCYBERGFX))
@@ -100,13 +146,26 @@ static void add_screen(struct gi_coll *c, gj *list, struct scr_info *si, int fro
         if (disp)
         {
             IPTR dn = 0;
+            OOP_Object *dm = NULL;
             OOP_GetAttr(disp, aHidd_Display_GfxHidd, (IPTR *)&gfx);
             OOP_GetAttr(disp, aHidd_Display_Name, &dn);
             if (dn)
                 gj_set(e, "display", gi_safe_str((const char *)dn, 64));
+            OOP_GetAttr(disp, aHidd_Display_DMEnumerator, (IPTR *)&dm);
+            if (modeid != (ULONG)INVALID_ID && gj_get(e, "timing"))
+            {
+                gi_collect_mode_sync(dm, modeid, gj_get(e, "timing"), "display mode enumerator (GetMode)");
+                measure_vblank(disp, gj_get(e, "timing"));
+            }
         }
 #else
         OOP_GetAttr(HIDD_BM_OBJ(bm), aHidd_BitMap_GfxHidd, (IPTR *)&gfx);
+        if (gfx && modeid != (ULONG)INVALID_ID && gj_get(e, "timing"))
+        {
+            gi_collect_mode_sync(gfx, modeid, gj_get(e, "timing"), "graphics driver (GetMode)");
+            gj_set(gj_get(e, "timing"), "measured",
+                   gi_meas_none("unavailable", "this system has no frame counter for displays", NULL));
+        }
 #endif
         if (gfx)
         {
@@ -186,5 +245,30 @@ void gi_collect_screens(struct gi_coll *c)
     }
     if (def)
         UnlockPubScreen(NULL, def);
+
+    /* Intuition's monitor objects: one per display the drivers offer */
+    {
+        Object **ml = GetMonitorList(NULL);
+        gj *mons = gj_set_arr(c->report, "monitors");
+        int k;
+        for (k = 0; ml && ml[k] && k < 16; k++)
+        {
+            IPTR v = 0;
+            gj *m = gj_push(mons, gj_obj());
+            if (GetAttr(MA_MonitorName, ml[k], &v) && v)
+                gj_set(m, "name", gi_safe_str((const char *)v, 64));
+            v = 0;
+            if (GetAttr(MA_DriverName, ml[k], &v) && v)
+                gj_set(m, "driver_name", gi_safe_str((const char *)v, 64));
+            v = 0;
+            if (GetAttr(MA_Manufacturer, ml[k], &v) && v)
+                gj_set(m, "manufacturer", gi_safe_str((const char *)v, 64));
+            v = 0;
+            if (GetAttr(MA_MemorySize, ml[k], &v))
+                gj_set_int(m, "memory_size", (long long)v);
+        }
+        if (ml)
+            FreeMonitorList(ml);
+    }
     snprintf(c->step_note, sizeof(c->step_note), "%d screens", n);
 }

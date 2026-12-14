@@ -32,7 +32,8 @@ base). The window needs Zune (muimaster.library 19). The render test needs
 gl.library 20 or later."
     lim="- ABIv11 2026.09 has no object relations, so its sensors cannot be tied to a
   card; they are listed as unassigned.
-- Display (connector) details are read on ABIv1 only.
+- Display (connector) details and the measured refresh rate are read on
+  ABIv1 only; here the rate is computed from the mode's figures.
 - This OpenGL (Mesa 20) has no scan-out switches: the OpenGL diagnostics
   window tests the current settings only." ;;
   *) echo "Unknown target $target" >&2; exit 1 ;;
@@ -50,6 +51,8 @@ mkdir -p "$stage/GPUInfo" "$dist"
 cp "$build/GPUInfo" "$build/GPUInfoProbe" "$stage/GPUInfo/"
 python3 "$repo/scripts/mkinfo.py" "$repo/packaging/assets/base-tool.info" "$stage/GPUInfo/GPUInfo.info" --stack 262144
 cp "$repo/LICENSE" "$stage/GPUInfo/LICENSE"
+mkdir -p "$stage/GPUInfo/Data"
+cp "$repo/packaging/Data/gpu-specs.txt" "$stage/GPUInfo/Data/"
 REQ="$req" LIM="$lim" python3 - "$repo/packaging/ReadMe" "$stage/GPUInfo/ReadMe" "$version" "$label" <<'EOF'
 import os, sys
 src, dst, version, label = sys.argv[1:5]

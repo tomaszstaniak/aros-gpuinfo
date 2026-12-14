@@ -1,0 +1,67 @@
+{
+  "schema": "gpuinfo-report",
+  "schema_version": 1,
+  "fixture": {"synthetic": true, "basis": "a GM204 report shaped as GPUInfo 0.3.0 writes it; pixel clock in kHz as nvgfx before AROS PR #2754, board power limit as nvgfx before the local power-limit fix; link and timing values written by hand, not collected"},
+  "tool": {"name": "GPUInfo", "version": "0.3.0", "target": "x86_64-abiv1"},
+  "capture": {"time": "2026-12-14 12:00:00", "time_source": "fixture", "entry": "shell", "mode": "passive", "duration_ms": 600, "relations_supported": true},
+  "system": {"arch": "x86_64", "abi": "v1", "exec": "51.19", "graphics_library": "45.4", "hiddclass": "1.3"},
+  "pci": {"status": "ok", "device_count": 14, "names_source": "fixture", "reference_source": "fixture",
+    "display_controllers": [
+      {"address": "01:00.0", "bus": 1, "device": 0, "function": 0, "vendor_id": "0x10de", "product_id": "0x13c0",
+       "subsystem_vendor_id": "0x1462", "subsystem_id": "0x3170", "revision": "0xa1", "class_code": "0x030000",
+       "vendor_name": "NVIDIA Corporation", "product_name": "GM204 [GeForce GTX 980]",
+       "subsystem_vendor_name": "Micro-Star International Co., Ltd. [MSI]", "owner": "nvgfx.hidd",
+       "device_path": "pci/0000:01:00.0", "pci_express": true,
+       "bars": [{"index": 0, "size": 16777216, "kind": "memory", "prefetchable": false, "bus_address": "0xf6000000", "address_64bit": false},
+                {"index": 1, "size": 268435456, "kind": "memory", "prefetchable": true, "bus_address": "0xe0000000", "address_64bit": true}],
+       "rom_size": 524288,
+       "pcie": {"status": "ok", "capability_offset": "0x78", "capability_version": 2, "port_type": "legacy endpoint",
+                "link_capabilities": "0x00703d03", "link_control": "0x0040", "link_status": "0x1101",
+                "max_speed": 3, "max_width": 16, "current_speed": 1, "current_width": 16, "max_gts": "8.0", "current_gts": "2.5",
+                "supported_gts": ["2.5", "5.0", "8.0"], "aspm": "off", "link_training": false,
+                "upstream": {"address": "00:01.0", "status": "ok", "port_type": "root port", "link_capabilities": "0x01000d03",
+                             "link_status": "0x7101", "max_speed": 3, "max_width": 16, "current_speed": 1, "current_width": 16}},
+       "msi": {"present": true, "enabled": true, "vectors_capable": 1, "vectors_enabled": 1, "address_64bit": true, "configured_by_system": 1},
+       "msix": {"present": false},
+       "resizable_bar": {"status": "not present"},
+       "kind": "physical",
+       "reference": {"fields": {"chip": "GM204", "family": "Maxwell", "memory_size_mib": "4096", "memory_type": "GDDR5", "memory_bus_width": "256 bit"},
+                     "sources": ["fixture"], "match": "chip (vendor and device ID; boards may differ)", "database_version": "fixture"},
+       "drivers": ["nvgfx.hidd (driver:0)"]}
+    ]},
+  "drivers": [
+    {"id": "driver:0", "name": "nvgfx.hidd", "version": "1.4", "hardware_name": "GM204", "class": "hidd.gfx.nvgfx", "windowed": false,
+     "device_path": "pci/0000:01:00.0", "pci": ["01:00.0"], "pci_link": "relation",
+     "memory": {"total": {"value": 4294967296, "unit": "bytes", "status": "ok"},
+                "free": {"value": 4000000000, "unit": "bytes", "status": "ok"}},
+     "displays": [{"name": "DP-1", "connector": "DisplayPort", "connector_type": 10, "connector_id": 1,
+                   "composition_capabilities": "0x0000000f", "composition_state": "0x00000001", "planes": 2, "vblank_count": 123456,
+                   "modes": {"source": "display mode enumerator of this display", "status": "ok", "mode_ids": 12, "syncs": 3,
+                     "pixel_formats": ["BGRA32 (depth 24)", "RGB16 (depth 16)"],
+                     "list": [
+                       {"hdisp": 1920, "vdisp": 1080, "pixel_clock_hz": 148500, "htotal": 2200, "vtotal": 1125, "flags": 3, "scan": "progressive, +hsync, +vsync", "refresh_mhz": 60},
+                       {"hdisp": 2560, "vdisp": 1440, "pixel_clock_hz": 241500, "htotal": 2720, "vtotal": 1481, "flags": 1, "scan": "progressive, +hsync, -vsync", "refresh_mhz": 60},
+                       {"hdisp": 1280, "vdisp": 720, "pixel_clock_hz": 74250, "htotal": 1650, "vtotal": 750, "flags": 3, "scan": "progressive, +hsync, +vsync", "refresh_mhz": 60}]}}],
+     "exposes": ["sensor:0"], "screens": ["Workbench"]}
+  ],
+  "screens": [
+    {"public_name": "Workbench", "title": "Workbench Screen", "default": true, "frontmost": true, "width": 1920, "height": 1080,
+     "depth": 24, "mode_id": "0x00100001", "mode_name": "NV:1920x1080", "pixel_format": "BGRA32", "bytes_per_pixel": 4,
+     "bytes_per_row": 7680, "bitmap_width": 1920, "bitmap_height": 1080, "driver": "driver:0", "driver_name": "nvgfx.hidd", "display": "DP-1",
+     "timing": {"total_rows": 1125, "total_colorclocks": 53304, "source": "fixture", "pixel_speed_ns": 6734,
+       "sync": {"status": "ok", "source": "display mode enumerator (GetMode)", "hdisp": 1920, "vdisp": 1080, "pixel_clock_hz": 148500,
+                "hsync_start": 2008, "hsync_end": 2052, "htotal": 2200, "vsync_start": 1084, "vsync_end": 1089, "vtotal": 1125,
+                "flags": 3, "scan": "progressive, +hsync, +vsync", "refresh_mhz": 60},
+       "refresh_mhz": 60, "refresh_source": "derived: pixel clock / (htotal x vtotal)",
+       "measured": {"status": "ok", "source": "display frame counter (VBlankCount) over about 0.5 s", "frames": 30, "interval_ms": 500, "refresh_mhz": 60000}}}
+  ],
+  "sensors": {"status": "ok", "association_method": "relations declared by the providers (hiddclass 1.3+)", "object_count": 1,
+    "objects": [
+      {"id": "sensor:0", "name": "nvgfx.hidd", "hardware_name": "GPU Supply", "class": "hidd.telemetry",
+       "monitors": [{"kind": "pci", "pci": "01:00.0"}], "association": "relation", "exposed_by": ["driver:0"], "entry_count": 2,
+       "entries": [
+         {"index": 0, "id": "Core Voltage", "kind": "reading", "unit": "millivolts", "unit_code": 10, "value": 900, "min": 0, "max": 0, "access": "read-only", "status": "ok"},
+         {"index": 1, "id": "Board Power", "kind": "reading", "unit": "milliwatts", "unit_code": 12, "value": 32539, "min": 0, "max": 195, "access": "read-only", "status": "ok"}]}
+    ]},
+  "collection": [{"step": "fixture", "status": "ok", "ms": 0}]
+}

@@ -36,7 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-const char version_tag[] = "$VER: GPUInfo 0.2 (14.12.2026)";
+const char version_tag[] = "$VER: GPUInfo 0.3 (14.12.2026)";
 
 struct Library *OOPBase;
 struct Library *CyberGfxBase;
@@ -45,13 +45,13 @@ enum
 {
     A_JSON, A_REPORT, A_APP, A_APPVERSION, A_SYMPTOM, A_STEPS, A_WINDOW, A_FULLSCREEN,
     A_PROBE, A_PROBETIMEOUT, A_SCANOUT, A_ALLMODES, A_START, A_ARGS, A_COMPARE, A_WITH, A_OPEN, A_GUI, A_QUIET,
-    A_ENTRY, A_DONEFILE, A_COUNT
+    A_ENTRY, A_DONEFILE, A_CARD, A_COUNT
 };
 
 static const char template_[] =
     "JSON/S,REPORT/K,APP=APPLICATION/K,APPVERSION/K,SYMPTOM/K,STEPS/K,WINDOW/S,FULLSCREEN/S,"
     "PROBE/S,PROBETIMEOUT/K/N,SCANOUT/K,ALLMODES/S,START/K,ARGS/K,COMPARE/K,WITH/K,OPEN/K,GUI/S,QUIET/S,ENTRY/K,"
-    "DONEFILE/K";
+    "DONEFILE/K,CARD/S";
 
 static void fill_incident(struct gi_incident *inc, IPTR *a)
 {
@@ -87,9 +87,13 @@ static int emit(const char *text, size_t len, const char *path, int quiet)
     return 1;
 }
 
+static int card_only;
+
 static char *render(const gj *r, int json, size_t *len)
 {
-    return json ? gj_to_string(r, 2, len) : gi_text_report(r, len);
+    if (json)
+        return gj_to_string(r, 2, len);
+    return card_only ? gi_text_sections(r, (1ul << GI_SEC_CARD) | (1ul << GI_SEC_SUMMARY), len) : gi_text_report(r, len);
 }
 
 static int run_compare(IPTR *a)
@@ -254,6 +258,7 @@ int main(int argc, char **argv)
         rc = RETURN_ERROR;
         goto out;
     }
+    card_only = a[A_CARD] != 0;
     if (!a[A_GUI] && !a[A_OPEN])
     {
         /* unattended: a missing volume is an error, not a requester */

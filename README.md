@@ -1,13 +1,23 @@
 # GPUInfo
 
-GPUInfo collects a diagnostic report about the graphics side of an AROS
-system: the graphics cards on the PCI bus, the graphics drivers and the
-displays they drive, every open public screen with its mode and pixel layout,
-sensors (temperature, fan, voltage, power) where a driver offers them, the
-graphics libraries in memory and on disk, the variables that choose a
-renderer, and what the last OpenGL program got from VirGL.
+GPUInfo shows the graphics hardware of an AROS system and how the system
+uses it: each graphics card with its PCI IDs, board maker, PCI Express link
+(for example `PCIe 3.0 x16 @ PCIe 2.0 x8`), MSI and MSI-X, BARs and
+Resizable BAR, the driver and its version, video memory, the display modes
+with their timing and refresh rate, sensors (temperature, fan, voltage,
+power) where a driver offers them, and manufacturer specifications from a
+local data file, marked as reference values.
 
-It is meant for the moment something looks wrong: broken colours, stripes, a
+It checks values that depend on each other: the refresh rate from the pixel
+clock and totals against the rate the display counts, DisplayInfo.PixelSpeed,
+power readings against their limits, the link against the card's and the
+port's capabilities, and screen rows against width and pixel format. A
+result 1000 times off is reported as a likely unit error, with the values
+the driver gave, which are never changed.
+
+For problem reports it also collects the graphics libraries in memory and
+on disk, the variables that choose a renderer, and what the last OpenGL
+program got from VirGL. It is meant for the moment something looks wrong: broken colours, stripes, a
 black window, an OpenGL program that falls back to software. It collects
 without opening OpenGL, changes nothing in the system, and saves the report
 as text and as JSON. A separate render test checks the renderer and the way a
@@ -21,8 +31,10 @@ that one process only; ENV: and ENVARC: stay as they are.
 
 ## Use
 
-From Workbench, double-click GPUInfo. The window shows the report in
-sections; Notes adds the program, symptom and steps; Save writes text and
+From Workbench, double-click GPUInfo. The window opens on the graphics
+card (one entry per card), with Diagnostics, PCI and bus, Drivers,
+Displays and Sensors next to it; the sensors can be read again every two
+seconds; Notes adds the program, symptom and steps; Save writes text and
 JSON; the Project menu opens a saved report or compares it with the one
 shown.
 
@@ -30,6 +42,7 @@ From a Shell:
 
 ```
 GPUInfo                                text report
+GPUInfo CARD                           graphics cards and warnings only
 GPUInfo JSON REPORT=RAM:gpu.json       JSON report to a file
 GPUInfo APP=Program SYMPTOM="what is wrong" STEPS="how" WINDOW
 GPUInfo PROBE JSON REPORT=RAM:gpu.json passive report saved, then the render test

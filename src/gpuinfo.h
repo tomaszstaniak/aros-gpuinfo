@@ -7,9 +7,9 @@
 #include "json.h"
 
 #define GI_NAME            "GPUInfo"
-#define GI_VERSION         "0.2.0"
+#define GI_VERSION         "0.3.0"
 #define GI_VERSION_MAJOR   0
-#define GI_VERSION_MINOR   2
+#define GI_VERSION_MINOR   3
 #define GI_DATE            "14.12.2026"
 #define GI_SCHEMA          "gpuinfo-report"
 #define GI_SCHEMA_VERSION  1
@@ -48,6 +48,8 @@ typedef void (*gi_progress_fn)(void *ud, const char *step);
 /* collect.c (AROS only): one passive snapshot. Never NULL unless memory
    ran out; a failed step is recorded in the report, not returned. */
 gj *gi_collect(const struct gi_options *opts, gi_progress_fn progress, void *ud);
+/* Only the "sensors" object, read again (AROS only) */
+gj *gi_collect_sensors(void);
 
 /* analysis.c: adds "summary" and "warnings" to a collected report (replacing
    any present). Reads only the report, so it runs on a loaded one too. */
@@ -70,6 +72,7 @@ void gi_set_incident(gj *report, const struct gi_incident *inc);
 /* view.c: the report as rows, the same for the text report and the window */
 enum
 {
+    GI_SEC_CARD,
     GI_SEC_SUMMARY,
     GI_SEC_INCIDENT,
     GI_SEC_SYSTEM,
@@ -97,11 +100,15 @@ struct gi_row
 typedef void (*gi_row_fn)(void *ud, const struct gi_row *row);
 
 const char *gi_section_title(int section);
+/* The "Graphics card" section for one adapter only (-1: all) */
+void gi_view_card(const gj *report, int index, gi_row_fn fn, void *ud);
 int gi_section_present(const gj *report, int section);
 void gi_view_section(const gj *report, int section, gi_row_fn fn, void *ud);
 
 /* textreport.c */
 char *gi_text_report(const gj *report, size_t *len);
+/* Only the sections in mask (bit 1 << GI_SEC_...); 0: all */
+char *gi_text_sections(const gj *report, unsigned long mask, size_t *len);
 
 /* compare.c: differences between two reports, as a report-shaped tree
    {"schema":"gpuinfo-comparison", "changes":[...], "notes":[...]} */
@@ -114,6 +121,47 @@ const char *gi_unit_symbol(long long code);     /* "C", "V", ... */
 int gi_unit_is_milli(long long code);
 /* Value in display units, e.g. "43.5 C"; buf of at least 48 bytes */
 void gi_format_unit_value(char *buf, size_t len, long long value, long long unitcode);
+
+/* hwinfo.c: decoding and arithmetic shared by the collector and the checks */
+#define GI_SYNC_HSYNCPLUS   0x0001  /* vHidd_Sync_* flags, the same on both ABIs */
+#define GI_SYNC_VSYNCPLUS   0x0002
+#define GI_SYNC_INTERLACED  0x0004
+#define GI_SYNC_DBLSCAN     0x0008
+const char *gi_pcie_generation(int speed);      /* "PCIe 3.0" for code 3, NULL if unknown */
+const char *gi_pcie_gts(int speed);             /* "8.0" (GT/s) */
+int gi_pcie_width_valid(int width);
+void gi_pcie_link_fields(unsigned long reg, int *speed, int *width);  /* Link Capabilities or Status */
+const char *gi_pcie_port_type(int type);
+void gi_pcie_link_text(char *buf, size_t len, int speed, int width);  /* "PCIe 3.0 x16" */
+long long gi_refresh_mhz(unsigned long long pixclock_hz, unsigned long htotal, unsigned long vtotal,
+                         unsigned long flags);
+void gi_format_mhz(char *buf, size_t len, long long mhz);             /* "59.94 Hz" */
+void gi_format_hz(char *buf, size_t len, unsigned long long hz);      /* "148.500 MHz" */
+const char *gi_virtual_device(unsigned vendor, unsigned device);      /* NULL: not a known emulated device */
+
+/* specdb.c: reference specifications from a local text file */
+gj *gi_specdb_lookup(const char *dbtext, unsigned vendor, unsigned device, unsigned subvendor, unsigned subdevice);
+
+/* consistency.c: checks between values that depend on each other; adds
+   warnings with a stable code, the source values and a short explanation */
+void gi_check_consistency(const gj *report, gj *warnings);
+int gi_check_entry_units(const gj *sensor, const gj *entry, gj *warnings);  /* 1: replaces the generic check */
+void gi_warning(gj *list, const char *code, const char *sev, const char *subject, gj *values, const char *fmt, ...)
+    __attribute__((format(printf, 6, 7)));
+
+/* overview.c: the main facts of one adapter, the same in the window, the
+   Shell summary and the text report */
+struct gi_fact
+{
+    const char *label;
+    char value[160];
+    char source[48];        /* "driver", "PCI config", "measured", "derived", "reference: ...", "" */
+    int available;          /* 0: value says why it is missing */
+};
+#define GI_MAX_FACTS 24
+int gi_adapter_count(const gj *report);
+int gi_adapter_facts(const gj *report, int index, struct gi_fact *facts, int max);
+void gi_adapter_title(const gj *report, int index, char *buf, size_t len);
 
 /* fileio.c (AROS only) */
 int gi_save_file(const char *path, const char *data, size_t len, char *err, size_t errlen);

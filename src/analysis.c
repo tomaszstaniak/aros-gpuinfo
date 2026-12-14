@@ -195,7 +195,12 @@ static void check_pci(const gj *r, gj *w)
     {
         const gj *drv = gj_get(d, "drivers");
         n++;
-        if ((!drv || !drv->count) && !gj_get_s(d, "owner"))
+        if ((!drv || !drv->count) && !gj_get_s(d, "owner") && gj_get_s(d, "kind_basis"))
+            warn(w, "ADAPTER_UNCLAIMED", "info", gj_get_s(d, "address"),
+                 "No driver declares the emulated display device at %s (%s). Some drivers for virtual hardware do "
+                 "not declare their PCI device; the screen can still come from it.", nz(gj_get_s(d, "address"), "?"),
+                 gj_get_s(d, "kind_basis"));
+        else if ((!drv || !drv->count) && !gj_get_s(d, "owner"))
             warn(w, "ADAPTER_UNCLAIMED", "info", gj_get_s(d, "address"),
                  "No driver claims the display controller at %s (%s %s). The screen may come from a generic "
                  "or firmware display, or the card is not used.", nz(gj_get_s(d, "address"), "?"),
@@ -288,6 +293,8 @@ static void check_sensors(const gj *r, gj *w)
             if (!gj_get_i(e, "value", &value) || !gj_get_i(e, "max", &max))
                 continue;
             gj_get_i(e, "min", &min);
+            if (gi_check_entry_units(s, e, w))
+                continue;
             if (kind && !strcmp(kind, "reading") && max > 0 && value > max)
             {
                 char v[48], m[48];
@@ -701,13 +708,27 @@ static void summary(gj *r, gj *sum)
     list = gj_get(pci, "display_controllers");
     for (d = list ? list->first : NULL; d; d = d->next)
     {
-        const gj *drv = gj_get(d, "drivers");
+        const gj *drv = gj_get(d, "drivers"), *p = gj_get(d, "pcie");
         const char *dn = (drv && drv->first) ? gj_sval(drv->first) : NULL;
-        gj_push(sum, gj_strf("Adapter %s: %s %s%s%s%s", nz(gj_get_s(d, "address"), "?"),
+        char link[100] = "";
+        if (p && gj_get_s(p, "status") && !strcmp(gj_get_s(p, "status"), "ok"))
+        {
+            long long ms = 0, mw = 0, cs = 0, cw = 0;
+            char a[48], b[48];
+            gj_get_i(p, "max_speed", &ms);
+            gj_get_i(p, "max_width", &mw);
+            gj_get_i(p, "current_speed", &cs);
+            gj_get_i(p, "current_width", &cw);
+            gi_pcie_link_text(a, sizeof(a), (int)ms, (int)mw);
+            gi_pcie_link_text(b, sizeof(b), (int)cs, (int)cw);
+            snprintf(link, sizeof(link), ", %s @ %s", a, b);
+        }
+        gj_push(sum, gj_strf("Adapter %s: %s %s%s%s%s%s", nz(gj_get_s(d, "address"), "?"),
                              nz(gj_get_s(d, "vendor_name"), nz(gj_get_s(d, "vendor_id"), "?")),
                              nz(gj_get_s(d, "product_name"), nz(gj_get_s(d, "product_id"), "?")),
+                             gj_get_s(d, "kind_basis") ? " (virtual)" : "",
                              dn ? ", driven by " : (gj_get_s(d, "owner") ? ", owner " : ", no driver"),
-                             dn ? dn : nz(gj_get_s(d, "owner"), ""), ""));
+                             dn ? dn : nz(gj_get_s(d, "owner"), ""), link));
     }
     if (list && !list->count)
         gj_push(sum, gj_str("No PCI display controller"));
@@ -718,7 +739,23 @@ static void summary(gj *r, gj *sum)
         gj_get_i(s, "width", &wv);
         gj_get_i(s, "height", &hv);
         gj_get_i(s, "depth", &dv);
-        gj_push(sum, gj_strf("Desktop %lldx%lld, %lld bit, %s, driver %s", wv, hv, dv,
+        long long rr = 0;
+        char hz[40] = "";
+        if (gj_get_i(gj_get(s, "timing"), "refresh_mhz", &rr) && rr > 0)
+        {
+            const gj *sy = gj_get(gj_get(s, "timing"), "sync");
+            long long ht = 0, hd = 0, vt = 0, vd = 0;
+            gj_get_i(sy, "htotal", &ht);
+            gj_get_i(sy, "hdisp", &hd);
+            gj_get_i(sy, "vtotal", &vt);
+            gj_get_i(sy, "vdisp", &vd);
+            hz[0] = ',';
+            hz[1] = ' ';
+            gi_format_mhz(hz + 2, sizeof(hz) - 10, rr);
+            if (ht == hd && vt == vd)
+                strncat(hz, " nominal", sizeof(hz) - strlen(hz) - 1);
+        }
+        gj_push(sum, gj_strf("Desktop %lldx%lld, %lld bit%s, %s, driver %s", wv, hv, dv, hz,
                              nz(gj_get_s(s, "pixel_format"), "?"), nz(gj_get_s(s, "driver_name"), "unknown")));
     }
 
@@ -747,7 +784,7 @@ static void summary(gj *r, gj *sum)
             assigned++;
     }
     if (nsens)
-        gj_push(sum, gj_strf("Sensors: %d objects, %d tied to a device", nsens, assigned));
+        gj_push(sum, gj_strf("Sensors: %d object%s, %d tied to a device", nsens, nsens == 1 ? "" : "s", assigned));
     else if (sens)
         gj_push(sum, gj_strf("Sensors: none%s", gj_get_s(sens, "reason") ? " (telemetry unavailable)" : ""));
 
@@ -789,6 +826,7 @@ void gi_analyse(gj *r)
     check_pci(r, w);
     check_screens(r, w);
     check_environment(r, w);
+    gi_check_consistency(r, w);
     summary(r, s);
     /* errors first, then warnings, then notes; order kept within each */
     {

@@ -1,0 +1,39 @@
+# GPUInfo reference specifications
+# version 2026-12-14
+#
+# Reference data, not measurements. GPUInfo shows these fields marked as
+# "reference" next to what the driver reports. A record starts with the
+# PCI IDs in brackets: [vendor:device] for every board with that chip, or
+# [vendor:device subsystemvendor:subsystemdevice] for one board, which adds
+# to or replaces the fields of the chip record. Fields are "key: value";
+# "source:" lines name where the values come from. Lines starting with #
+# are comments. Only manufacturer-published values go in here.
+#
+# Fields: name, chip, family, memory_size_mib, memory_type,
+# memory_bus_width, memory_bandwidth, shader_units, base_clock,
+# boost_clock, memory_clock, board_power.
+
+[10de:13c0]
+name: GeForce GTX 980
+chip: GM204
+family: Maxwell
+shader_units: 2048 CUDA cores
+base_clock: 1126 MHz
+boost_clock: 1216 MHz
+memory_size_mib: 4096
+memory_type: GDDR5
+memory_bus_width: 256 bit
+memory_bandwidth: 224 GB/s
+source: NVIDIA GeForce GTX 980 specifications page (nvidia.com), retrieved 2026-12-14
+source: NVIDIA developer blog "Maxwell: The Most Advanced CUDA GPU Ever Made" (clocks), retrieved 2026-12-14
+
+[10de:13ba]
+name: Quadro K2200
+chip: GM107
+family: Maxwell
+shader_units: 640 CUDA cores
+memory_size_mib: 4096
+memory_type: GDDR5
+memory_bus_width: 128 bit
+memory_bandwidth: 80 GB/s
+source: NVIDIA Quadro K2200 data sheet (75509_DS_NV_Quadro_K2200_US), retrieved 2026-12-14

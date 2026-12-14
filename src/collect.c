@@ -340,3 +340,22 @@ gj *gi_collect(const struct gi_options *opts, gi_progress_fn progress, void *ud)
     gi_analyse(c.report);
     return c.report;
 }
+
+/* Only the sensors, read again for the window's sensor updates */
+gj *gi_collect_sensors(void)
+{
+    struct gi_coll c;
+    gj *s;
+    memset(&c, 0, sizeof(c));
+    if (!(c.report = gj_obj()))
+        return NULL;
+    c.log = gj_arr();
+    c.light = 1;
+    c.hidd_version = gi_resident_version("hiddclass.hidd", &c.hidd_revision);
+    c.relations = c.hidd_version > 1 || (c.hidd_version == 1 && c.hidd_revision >= 3);
+    gi_collect_hw(&c);
+    s = gj_get(c.report, "sensors") ? gj_clone(gj_get(c.report, "sensors")) : NULL;
+    gj_free(c.report);
+    gj_free(c.log);
+    return s;
+}

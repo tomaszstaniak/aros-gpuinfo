@@ -13,8 +13,8 @@
 
 static const char *const titles[GI_SEC_COUNT] =
 {
-    "Summary", "Incident", "System", "Adapters", "Drivers and displays", "Screens",
-    "Sensors", "VirGL", "Render test", "Libraries and drivers", "Environment", "Collection"
+    "Graphics card", "Diagnostics", "Incident", "System", "PCI and bus", "Drivers", "Displays",
+    "Sensors", "VirGL", "Render test", "Libraries", "Environment", "Collection"
 };
 
 const char *gi_section_title(int section)
@@ -122,6 +122,51 @@ static void sec_summary(const gj *r, struct out *o)
         const char *sev = gj_get_s(n, "severity");
         int lvl = sev && !strcmp(sev, "error") ? 3 : sev && !strcmp(sev, "warning") ? 2 : 1;
         row(o, 1, lvl, nz(sev, "info"), gj_get_s(n, "code"), "%s", nz(gj_get_s(n, "message"), ""));
+        if (gj_get(n, "values") && gj_get(n, "values")->count)
+        {
+            char buf[600];
+            size_t k = 0;
+            const gj *v;
+            buf[0] = 0;
+            for (v = gj_get(n, "values")->first; v && k < sizeof(buf) - 1; v = v->next)
+            {
+                if (v->type == GJ_INT)
+                    k += (size_t)snprintf(buf + k, sizeof(buf) - k, "%s%s=%lld", k ? ", " : "", v->key, v->i);
+                else if (v->type == GJ_STR)
+                    k += (size_t)snprintf(buf + k, sizeof(buf) - k, "%s%s=%s", k ? ", " : "", v->key, v->s);
+                else if (v->type == GJ_BOOL)
+                    k += (size_t)snprintf(buf + k, sizeof(buf) - k, "%s%s=%s", k ? ", " : "", v->key,
+                                          v->i ? "yes" : "no");
+            }
+            row(o, 2, 0, "Values", "as reported", "%s", buf);
+        }
+    }
+}
+
+/* The main facts of each adapter */
+void gi_view_card(const gj *r, int index, gi_row_fn fn, void *ud)
+{
+    struct out o;
+    int n = gi_adapter_count(r), i, k;
+    o.fn = fn;
+    o.ud = ud;
+    if (!n)
+    {
+        row(&o, 1, 1, "Graphics card", NULL, "none found");
+        return;
+    }
+    for (i = 0; i < n; i++)
+    {
+        struct gi_fact f[GI_MAX_FACTS];
+        char title[200];
+        int nf;
+        if (index >= 0 && i != index)
+            continue;
+        gi_adapter_title(r, i, title, sizeof(title));
+        row(&o, 0, 0, "Card", NULL, "%s", title);
+        nf = gi_adapter_facts(r, i, f, GI_MAX_FACTS);
+        for (k = 0; k < nf; k++)
+            row(&o, 1, f[k].available ? 0 : 1, f[k].label, f[k].source, "%s", f[k].value);
     }
 }
 
@@ -158,6 +203,126 @@ static void sec_system(const gj *r, struct out *o)
     mrow(o, 1, gj_get(m, "total"), "Total memory");
 }
 
+static void link_row(struct out *o, int level, const char *label, const gj *p, const char *note)
+{
+    long long ms = 0, mw = 0, cs = 0, cw = 0;
+    char a[48], b[48];
+    gj_get_i(p, "max_speed", &ms);
+    gj_get_i(p, "max_width", &mw);
+    gj_get_i(p, "current_speed", &cs);
+    gj_get_i(p, "current_width", &cw);
+    gi_pcie_link_text(a, sizeof(a), (int)ms, (int)mw);
+    gi_pcie_link_text(b, sizeof(b), (int)cs, (int)cw);
+    if (gj_get_s(p, "max_gts"))
+        row(o, level, 0, label, note, "%s @ %s (%s GT/s maximum, %s GT/s now)", a, b, gj_get_s(p, "max_gts"),
+            nz(gj_get_s(p, "current_gts"), "?"));
+    else
+        row(o, level, 0, label, note, "%s @ %s", a, b);
+}
+
+static void pcie_rows(struct out *o, const gj *p)
+{
+    const gj *up, *sv, *x;
+    const char *st = gj_get_s(p, "status");
+    if (!p || !st || !strcmp(st, "absent"))
+        return;
+    if (strcmp(st, "ok"))
+    {
+        row(o, 1, 1, "PCIe link", NULL, "%s: %s", st, nz(gj_get_s(p, "reason"), ""));
+        return;
+    }
+    link_row(o, 1, "PCIe link", p, "maximum @ current, from the link registers");
+    if (gj_get(p, "max_gts"))
+        row(o, 2, 0, "Raw registers", "Link Capabilities, Status, Control", "%s, %s, %s",
+            nz(gj_get_s(p, "link_capabilities"), "?"), nz(gj_get_s(p, "link_status"), "?"),
+            nz(gj_get_s(p, "link_control"), "?"));
+    sv = gj_get(p, "supported_gts");
+    if (sv && sv->count)
+    {
+        char buf[100] = "";
+        size_t k = 0;
+        for (x = sv->first; x && k < sizeof(buf) - 1; x = x->next)
+            k += (size_t)snprintf(buf + k, sizeof(buf) - k, "%s%s", k ? ", " : "", nz(x->s, "?"));
+        row(o, 2, 0, "Speeds supported", "Link Capabilities 2", "%s GT/s", buf);
+    }
+    srow(o, 2, p, "port_type", "Port type", NULL);
+    srow(o, 2, p, "aspm", "ASPM", "power saving of the link, as configured");
+    up = gj_get(p, "upstream");
+    if (up && gj_get_s(up, "status") && !strcmp(gj_get_s(up, "status"), "ok"))
+        link_row(o, 2, "Upstream port", up, nz(gj_get_s(up, "address"), NULL));
+    else if (up)
+        row(o, 2, 1, "Upstream port", nz(gj_get_s(up, "address"), NULL), "%s", nz(gj_get_s(up, "status"), "?"));
+}
+
+static void irq_rows(struct out *o, const gj *d)
+{
+    const gj *m = gj_get(d, "msi"), *x = gj_get(d, "msix");
+    if (m)
+    {
+        long long vc = 0, ve = 0;
+        gj_get_i(m, "vectors_capable", &vc);
+        gj_get_i(m, "vectors_enabled", &ve);
+        if (gj_is_true(gj_get(m, "present")))
+            row(o, 1, 0, "MSI", "capability", "%s, %lld of %lld vectors%s", gj_is_true(gj_get(m, "enabled")) ?
+                "enabled" : "supported, not enabled", ve, vc, gj_is_true(gj_get(m, "address_64bit")) ? ", 64-bit" : "");
+        else
+            row(o, 1, 0, "MSI", "capability", "not supported");
+    }
+    if (x)
+    {
+        long long ts = 0;
+        gj_get_i(x, "table_size", &ts);
+        if (gj_is_true(gj_get(x, "present")))
+            row(o, 1, 0, "MSI-X", "capability", "%s, table of %lld vectors%s", gj_is_true(gj_get(x, "enabled")) ?
+                "enabled" : "supported, not enabled", ts, gj_is_true(gj_get(x, "function_masked")) ? ", masked" : "");
+        else
+            row(o, 1, 0, "MSI-X", "capability", "not supported");
+    }
+}
+
+static void rebar_rows(struct out *o, const gj *rb)
+{
+    const char *st = gj_get_s(rb, "status");
+    const gj *b, *x;
+    if (!rb)
+        return;
+    if (!st || strcmp(st, "ok"))
+    {
+        row(o, 1, st && !strcmp(st, "not present") ? 0 : 1, "Resizable BAR", NULL, "%s", nz(st, "?"));
+        return;
+    }
+    for (b = gj_get(rb, "bars") ? gj_get(rb, "bars")->first : NULL; b; b = b->next)
+    {
+        long long idx = 0, cur = 0;
+        char sz[32], sup[200] = "";
+        size_t k = 0;
+        gj_get_i(b, "index", &idx);
+        gj_get_i(b, "current_size", &cur);
+        gi_format_bytes(sz, sizeof(sz), cur);
+        for (x = gj_get(b, "supported_sizes") ? gj_get(b, "supported_sizes")->first : NULL; x && k < sizeof(sup) - 1;
+             x = x->next)
+        {
+            char t[32];
+            gi_format_bytes(t, sizeof(t), x->i);
+            k += (size_t)snprintf(sup + k, sizeof(sup) - k, "%s%s", k ? ", " : "", t);
+        }
+        row(o, 1, 0, "Resizable BAR", "extended capability", "BAR %lld at %s; sizes %s", idx, sz, sup[0] ? sup : "none listed");
+    }
+}
+
+static void ref_rows(struct out *o, const gj *ref)
+{
+    const gj *f, *s;
+    if (!ref)
+        return;
+    row(o, 1, 0, "Reference data", "not measured", "%s%s%s", nz(gj_get_s(ref, "match"), ""),
+        gj_get_s(ref, "database_version") ? ", database " : "", nz(gj_get_s(ref, "database_version"), ""));
+    for (f = gj_get(ref, "fields") ? gj_get(ref, "fields")->first : NULL; f; f = f->next)
+        row(o, 2, 0, f->key, "reference", "%s", nz(f->s, ""));
+    for (s = gj_get(ref, "sources") ? gj_get(ref, "sources")->first : NULL; s; s = s->next)
+        row(o, 2, 0, "Source", NULL, "%s", nz(s->s, ""));
+}
+
 static void sec_adapters(const gj *r, struct out *o)
 {
     const gj *pci = gj_get(r, "pci"), *list, *d;
@@ -175,6 +340,7 @@ static void sec_adapters(const gj *r, struct out *o)
         row(o, 1, 0, "PCI devices", NULL, "%lld", n);
     }
     srow(o, 1, pci, "names_source", "Names from", NULL);
+    srow(o, 1, pci, "reference_source", "Reference data", NULL);
     list = gj_get(pci, "display_controllers");
     for (d = list ? list->first : NULL; d; d = d->next)
     {
@@ -188,7 +354,15 @@ static void sec_adapters(const gj *r, struct out *o)
         srow(o, 1, d, "revision", "Revision", NULL);
         row(o, 1, 0, "Class", NULL, "%s %s %s", nz(gj_get_s(d, "class_code"), "?"),
             nz(gj_get_s(d, "class_name"), ""), nz(gj_get_s(d, "subclass_name"), ""));
+        if (gj_get_s(d, "subsystem_vendor_name") || gj_get_s(d, "subsystem_name"))
+            row(o, 1, 0, "Board", "pci.ids", "%s%s%s", nz(gj_get_s(d, "subsystem_vendor_name"), ""),
+                gj_get_s(d, "subsystem_name") ? ", " : "", nz(gj_get_s(d, "subsystem_name"), ""));
+        if (gj_get_s(d, "kind"))
+            row(o, 1, 0, "Kind", "by PCI vendor ID", "%s%s%s", gj_get_s(d, "kind"),
+                gj_get_s(d, "kind_basis") ? ": " : "", nz(gj_get_s(d, "kind_basis"), ""));
         srow(o, 1, d, "pci_express", "PCI Express", NULL);
+        pcie_rows(o, gj_get(d, "pcie"));
+        irq_rows(o, d);
         srow(o, 1, d, "owner", "Owner", "pci.hidd owner");
         srow(o, 1, d, "device_path", "Device path", NULL);
         if (drv && drv->count)
@@ -204,12 +378,66 @@ static void sec_adapters(const gj *r, struct out *o)
             gj_get_i(b, "size", &size);
             gi_format_bytes(sz, sizeof(sz), size);
             snprintf(lbl, sizeof(lbl), "BAR %lld", idx);
-            row(o, 1, 0, lbl, "address window, not memory size", "%s %s%s", sz, nz(gj_get_s(b, "kind"), ""),
-                gj_is_true(gj_get(b, "prefetchable")) ? ", prefetchable" : "");
+            row(o, 1, 0, lbl, "address window, not memory size", "%s %s%s%s%s%s", sz, nz(gj_get_s(b, "kind"), ""),
+                gj_is_true(gj_get(b, "prefetchable")) ? ", prefetchable" : "",
+                gj_is_true(gj_get(b, "address_64bit")) ? ", 64-bit" : "",
+                gj_get_s(b, "bus_address") ? " at " : "", nz(gj_get_s(b, "bus_address"), ""));
         }
+        if (gj_get(d, "rom_size"))
+        {
+            long long rs = 0;
+            char sz[48];
+            gj_get_i(d, "rom_size", &rs);
+            gi_format_bytes(sz, sizeof(sz), rs);
+            row(o, 1, 0, "Option ROM", "size only; the ROM is not read", "%s", sz);
+        }
+        rebar_rows(o, gj_get(d, "resizable_bar"));
+        ref_rows(o, gj_get(d, "reference"));
     }
     if (list && !list->count)
         row(o, 1, 1, "Display controllers", NULL, "none found");
+}
+
+static void timing_row(struct out *o, int level, const char *label, const gj *m)
+{
+    long long w = 0, h = 0, pc = 0, ht = 0, vt = 0, rr = 0;
+    char hz[32] = "", clk[32];
+    gj_get_i(m, "hdisp", &w);
+    gj_get_i(m, "vdisp", &h);
+    gj_get_i(m, "pixel_clock_hz", &pc);
+    gj_get_i(m, "htotal", &ht);
+    gj_get_i(m, "vtotal", &vt);
+    if (gj_get_i(m, "refresh_mhz", &rr) && rr > 0)
+        gi_format_mhz(hz, sizeof(hz), rr);
+    gi_format_hz(clk, sizeof(clk), (unsigned long long)(pc < 0 ? 0 : pc));
+    row(o, level, 0, label, nz(gj_get_s(m, "description"), NULL), "%lldx%lld%s%s, clock %s (%lld Hz), total %lldx%lld, %s",
+        w, h, hz[0] ? " @ " : "", hz, clk, pc, ht, vt, nz(gj_get_s(m, "scan"), "?"));
+}
+
+static void mode_rows(struct out *o, const gj *modes)
+{
+    const gj *l, *m, *f;
+    long long ids = 0;
+    char buf[300] = "";
+    size_t k = 0;
+    if (!modes)
+        return;
+    if (gj_get_s(modes, "status") && strcmp(gj_get_s(modes, "status"), "ok"))
+    {
+        row(o, 2, 1, "Display modes", NULL, "%s", gj_get_s(modes, "status"));
+        return;
+    }
+    l = gj_get(modes, "list");
+    gj_get_i(modes, "mode_ids", &ids);
+    for (f = gj_get(modes, "pixel_formats") ? gj_get(modes, "pixel_formats")->first : NULL; f && k < sizeof(buf) - 1;
+         f = f->next)
+        k += (size_t)snprintf(buf + k, sizeof(buf) - k, "%s%s", k ? ", " : "", nz(f->s, "?"));
+    row(o, 1, 0, "Display modes", gj_get_s(modes, "source"), "%lu timings, %lld mode IDs%s", l ? (unsigned long)l->count : 0ul,
+        ids, gj_is_true(gj_get(modes, "truncated")) ? " (list cut)" : "");
+    if (buf[0])
+        row(o, 2, 0, "Pixel formats", NULL, "%s", buf);
+    for (m = l ? l->first : NULL; m; m = m->next)
+        timing_row(o, 2, "Mode", m);
 }
 
 static void sec_drivers(const gj *r, struct out *o)
@@ -230,6 +458,7 @@ static void sec_drivers(const gj *r, struct out *o)
             row(o, 0, 0, "Driver", base ? "base software driver, no hardware" : gj_get_s(d, "id"), "%s",
                 nz(gj_get_s(d, "name"), "?"));
         }
+        srow(o, 1, d, "version", "Version", "resident module");
         srow(o, 1, d, "hardware_name", "Hardware", NULL);
         srow(o, 1, d, "producer", "Producer", NULL);
         srow(o, 1, d, "class", "Class", NULL);
@@ -255,7 +484,9 @@ static void sec_drivers(const gj *r, struct out *o)
             row(o, 1, 0, "Display", NULL, "%s, connector %s %lld, %lld plane%s, composition %s/%s",
                 nz(gj_get_s(x, "name"), "?"), nz(gj_get_s(x, "connector"), "?"), cid, planes, planes == 1 ? "" : "s",
                 nz(gj_get_s(x, "composition_state"), "?"), nz(gj_get_s(x, "composition_capabilities"), "?"));
+            mode_rows(o, gj_get(x, "modes"));
         }
+        mode_rows(o, gj_get(d, "modes"));
         for (x = scr ? scr->first : NULL; x; x = x->next)
             row(o, 1, 0, "Shows screen", NULL, "%s", nz(x->s, "?"));
         for (x = exp ? exp->first : NULL; x; x = x->next)
@@ -290,17 +521,52 @@ static void sec_screens(const gj *r, struct out *o)
         srow(o, 1, s, "bytes_per_row", "Bytes per row", "row pitch of the screen bitmap");
         srow(o, 1, s, "driver_name", "Driver", NULL);
         srow(o, 1, s, "display", "Display", NULL);
+        if (gj_get(t, "sync") && (!gj_get_s(gj_get(t, "sync"), "status") ||
+                                   !strcmp(gj_get_s(gj_get(t, "sync"), "status"), "ok")))
+        {
+            long long rr = 0;
+            char hz[32];
+            timing_row(o, 1, "Mode timing", gj_get(t, "sync"));
+            if (gj_get_i(t, "refresh_mhz", &rr) && rr > 0)
+            {
+                gi_format_mhz(hz, sizeof(hz), rr);
+                row(o, 1, 0, "Refresh rate", "derived from the driver's pixel clock and totals", "%s", hz);
+            }
+            srow(o, 2, gj_get(t, "sync"), "source", "Timing from", NULL);
+        }
+        else if (gj_get(t, "sync"))
+            row(o, 1, 1, "Mode timing", NULL, "%s", nz(gj_get_s(gj_get(t, "sync"), "reason"), "unavailable"));
+        {
+            const gj *m = gj_get(t, "measured");
+            long long mr = 0, fr = 0, iv = 0;
+            if (m && gj_get_i(m, "refresh_mhz", &mr) && mr > 0)
+            {
+                char hz[32];
+                gj_get_i(m, "frames", &fr);
+                gj_get_i(m, "interval_ms", &iv);
+                gi_format_mhz(hz, sizeof(hz), mr);
+                row(o, 1, 0, "Measured refresh", "display frame counter, independent of the mode figures",
+                    "%s (%lld frames in %lld ms)", hz, fr, iv);
+            }
+            else if (m)
+                row(o, 1, 1, "Measured refresh", NULL, "%s", nz(gj_get_s(m, "reason"), "unavailable"));
+        }
         if (t && gj_get(t, "total_rows"))
         {
             long long tr = 0, tc = 0;
             gj_get_i(t, "total_rows", &tr);
             gj_get_i(t, "total_colorclocks", &tc);
-            row(o, 1, 0, "Timing", "DTAG_MNTR; refresh rate not reported", "%lld rows, %lld colour clocks", tr, tc);
+            row(o, 1, 0, "Monitor timing", "DTAG_MNTR, computed by the system from the mode", "%lld rows, %lld colour clocks", tr, tc);
         }
+        srow(o, 1, t, "pixel_speed_ns", "DisplayInfo.PixelSpeed", "ns per pixel, 1000000000 / pixel clock");
         srow(o, 1, s, "frontmost", "In front", NULL);
     }
     if (!list || !list->count)
         row(o, 1, 1, "Screens", NULL, "none");
+    for (s = gj_get(r, "monitors") ? gj_get(r, "monitors")->first : NULL; s; s = s->next)
+        row(o, 0, 0, "Monitor object", "intuition monitorclass", "%s%s%s", nz(gj_get_s(s, "name"), "?"),
+            gj_get_s(s, "driver_name") ? ", driver " : "", nz(gj_get_s(s, "driver_name"), ""));
+    row(o, 0, 0, "EDID", NULL, "not available: AROS display drivers do not publish the monitor's EDID");
 }
 
 static void sec_sensors(const gj *r, struct out *o)
@@ -623,6 +889,7 @@ int gi_section_present(const gj *r, int section)
 {
     switch (section)
     {
+    case GI_SEC_CARD: return gj_get(r, "pci") != NULL || gj_get(r, "drivers") != NULL;
     case GI_SEC_SUMMARY: return gj_get(r, "summary") != NULL;
     case GI_SEC_INCIDENT: return gj_get(r, "capture") != NULL;
     case GI_SEC_SYSTEM: return gj_get(r, "system") != NULL;
@@ -646,6 +913,7 @@ void gi_view_section(const gj *r, int section, gi_row_fn fn, void *ud)
     o.ud = ud;
     switch (section)
     {
+    case GI_SEC_CARD: gi_view_card(r, -1, fn, ud); break;
     case GI_SEC_SUMMARY: sec_summary(r, &o); break;
     case GI_SEC_INCIDENT: sec_incident(r, &o); break;
     case GI_SEC_SYSTEM: sec_system(r, &o); break;

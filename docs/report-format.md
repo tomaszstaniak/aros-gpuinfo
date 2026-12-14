@@ -36,9 +36,10 @@ A measured value is an object:
 | `system` | `arch`, `abi`, `exec`, `exec_id`, `version_library`, `graphics_library`, `intuition_library`, `hiddclass`, `memory` (`free`, `largest_block`, `total`) |
 | `environment` | graphics variables only: `name`, `env` (now), `envarc` (saved for the next start) |
 | `virgl` | `env` (`VirGL-Status`, `VirGL-Released`, `VirGL-Timeout` as left by the last OpenGL program, age unknown), `provider` (the sensor holding the VirGL driver's counters, when present) |
-| `pci` | `status`, `device_count`, `names_source`, `display_controllers`: `address` (bus:device.function), numeric `vendor_id`, `product_id`, `subsystem_vendor_id`, `subsystem_id`, `revision`, `class_code`, names when `DEVS:pci.ids` has them, `owner`, `device_path`, `bars` (address windows, not memory), `pci_express`, `drivers` |
-| `drivers` | graphics drivers in the hardware tree: `id`, `name`, `hardware_name`, `class`, `driver_name`, `windowed`, `device_path`, `memory` (measurements), `pci` with `pci_link` (`relation` or `aHW_Device`), `displays` (ABIv1), `screens`, `exposes` |
-| `screens` | public screens: size, `depth`, `mode_id`, `mode_name`, `monitor`, `pixel_format`, `bytes_per_pixel`, `bytes_per_row`, `timing` (as graphics.library reports it; no refresh rate), `driver`, `driver_name`, `display` |
+| `pci` | `status`, `device_count`, `names_source`, `reference_source`, `display_controllers`: `address` (bus:device.function), numeric `vendor_id`, `product_id`, `subsystem_vendor_id`, `subsystem_id`, `revision`, `class_code`, names when `DEVS:pci.ids` has them (`vendor_name`, `product_name`, `subsystem_vendor_name`, `subsystem_name`), `kind` (`physical` or `virtual`, from the vendor and device ID) with `kind_basis`, `owner`, `device_path`, `bars` (address windows, not memory: `index`, `size`, `kind`, `prefetchable`, `bus_address`, `address_64bit`), `rom_size` (the ROM is not read), `pci_express`, `pcie`, `msi`, `msix`, `resizable_bar`, `reference`, `drivers` |
+| `drivers` | graphics drivers in the hardware tree: `id`, `name`, `version` (of the resident module), `hardware_name`, `class`, `driver_name`, `windowed`, `device_path`, `memory` (measurements), `pci` with `pci_link` (`relation` or `aHW_Device`), `displays` (ABIv1, each with `modes`), `modes` (ABIv11), `screens`, `exposes` |
+| `screens` | public screens: size, `depth`, `mode_id`, `mode_name`, `monitor`, `pixel_format`, `bytes_per_pixel`, `bytes_per_row`, `bitmap_width`, `bitmap_height`, `timing`, `driver`, `driver_name`, `display` |
+| `monitors` | Intuition's monitor objects: `name`, `driver_name`, `manufacturer`, `memory_size` |
 | `sensors` | `status`, `association_method`, `objects`: `id`, `name`, `hardware_name`, `class`, `monitors` (what the provider says it measures), `association` (`relation` or `none`), `exposed_by`, `entries` |
 | `components` | `loaded` (libraries and HIDD modules in memory with their version), `files` (graphics files on disk with size, date and `$VER`) |
 | `probe` | the render test in the current settings, when it ran: `status` (`pass`, `fail`, `no_context`, `incomplete`), `mode` (`system`), `env_system`, `env_set_for_test`, `env_seen_by_mesa` (the scan-out variables in ENV:, set for the test, and as `GetVar()` returns them in the test process), `scope`, GL strings and limits of the test's own context, `scanout` and `scanout_at_end` (`query`, `gallium_library`, `active`, `buffers`, `on_plane`, `swaps`, `no_wait`, from gallium.library 26.1 or later), `tests` (`name`, `stage`, `result` `pass`, `fail`, `skip` or `inconclusive`, `detail`, `expected`, `actual`, `at`; `resize-cycles` has `steps`, `frame-time` has `frame_ms_avg`, `frame_ms_min`, `frame_ms_max`, `frame_ms_p95` and `ms_per_frame`), `journal`, `virgl_status_after` |
@@ -46,6 +47,65 @@ A measured value is an object:
 | `probe_modes_note` | why the other modes were not run, when GPUInfo decided they could not differ |
 | `render_diagnosis` | what the runs say together, rebuilt on every analysis: `code`, `severity`, `text`. Codes: `SCANOUT_SUSPECTED`, `WINDOW_WRONG_WITHOUT_SCANOUT`, `RENDERING_WRONG_ALL_MODES`, `RENDERING_DIFFERS_BY_MODE`, `SCANOUT_UNVERIFIED`, `SCANOUT_NOT_USED`, `ALL_MODES_PASS`, `PRESENTATION_ON_PLANE`, `MODE_RUN_INCOMPLETE`, `FRAME_TIMES` |
 | `collection` | each step with `status`, `ms` and a note |
+
+## PCI Express and interrupts
+
+Read from the configuration space through pci.hidd; nothing is written and
+the device's memory is not touched.
+
+- `pcie`: `status` (`ok`, `absent`, `unreadable`), `capability_offset`,
+  `capability_version`, `port_type`, the raw `link_capabilities`,
+  `link_status`, `link_control` and `link_capabilities2` registers, decoded
+  `max_speed`, `max_width`, `current_speed`, `current_width` (speed codes
+  1 to 6 are 2.5 to 64 GT/s), `max_gts`, `current_gts`, `supported_gts`,
+  `aspm`, `link_training`, and `upstream`: the bridge whose secondary bus
+  the device is on, with the same fields.
+- `msi`: `present`, `enabled`, `vectors_capable`, `vectors_enabled`,
+  `address_64bit`, `configured_by_system` (pci.hidd's MSICount). `msix`:
+  `present`, `enabled`, `function_masked`, `table_size`.
+- `resizable_bar`: `status` (`ok`, `not present`, or why the extended
+  space could not be read) and `bars` with `index`, `current_size`,
+  `supported_sizes` (bytes) and the raw `capability` and `control`.
+
+## Display timing
+
+`screens[].timing` holds what graphics.library computes (`total_rows`,
+`total_colorclocks`, `pixel_speed_ns` = DisplayInfo.PixelSpeed), the
+driver's `sync` of the screen's mode (`pixel_clock_hz`, `hdisp`,
+`hsync_start`, `hsync_end`, `htotal`, `vdisp`, `vsync_start`, `vsync_end`,
+`vtotal`, `flags`, `scan`, `description`, `source`), `refresh_mhz` derived
+from them (millihertz; interlaced modes count fields, double-scanned modes
+half), and `measured`: frames counted by the display (VBlankCount) over
+about half a second, ABIv1 drivers that count frames only. `modes` lists
+the distinct timings the driver offers with the same fields and
+`pixel_formats`.
+
+## Reference data
+
+`reference`: `fields` from `Data/gpu-specs.txt` (chip, family, memory
+type and bus width, clocks, shader units), `sources`, `match` (chip or
+board) and `database_version`. Reference values describe a model, not the
+card in the machine.
+
+## Warnings
+
+`warnings` entries have `code`, `severity` (`error`, `warning`, `info`),
+`message`, `subject`, and for consistency checks `values`: the reported
+values the finding was computed from. Codes of the consistency checks:
+`PIXEL_CLOCK_UNIT_KHZ`, `PIXEL_CLOCK_UNIT_SUSPECT`, `REFRESH_IMPLAUSIBLE`,
+`REFRESH_MISMATCH`, `MODES_PIXEL_CLOCK_UNIT_KHZ`,
+`MODES_REFRESH_IMPLAUSIBLE`, `PIXEL_SPEED_MISMATCH`, `PIXEL_SPEED_ZERO`,
+`TIMING_INCOMPLETE`, `TIMING_NOMINAL`, `TIMING_TOTAL_BELOW_ACTIVE`,
+`TIMING_SYNC_ORDER`, `SCREEN_SIZE_NOT_MODE_SIZE`, `SCREEN_ROW_TOO_SHORT`,
+`SCREEN_FORMAT_BPP_MISMATCH`, `SCREEN_BITMAP_SMALLER`,
+`SCREEN_DEPTH_ABOVE_FORMAT`, `POWER_LIMIT_UNIT_SUSPECT`,
+`POWER_ABOVE_LIMIT`, `POWER_LIMIT_IMPLAUSIBLE`, `TEMPERATURE_UNIT_SUSPECT`,
+`PCIE_LINK_DOWN`, `PCIE_LINK_UNKNOWN_CODE`, `PCIE_LINK_ABOVE_CAPABILITY`,
+`PCIE_LINK_LIMITED_BY_PORT`, `PCIE_LINK_NARROWER`, `PCIE_LINK_SLOWER`,
+`MSI_AND_MSIX_ENABLED`, `REBAR_SIZE_NOT_SUPPORTED`, `REBAR_SIZE_DIFFERS`,
+`GFX_MEMORY_ADDRESSABLE_ABOVE_TOTAL`, `GFX_MEMORY_INCONSISTENT`,
+`MEMORY_DIFFERS_FROM_REFERENCE`, `IDENTICAL_ADAPTERS`. A lower link speed
+or width is `info`: cards slow the link when idle, and slots limit it.
 
 ## Sensor entries
 
@@ -83,4 +143,8 @@ and takes precedence over a window mismatch.
 `GPUInfo COMPARE=a.json WITH=b.json JSON` writes `"schema":
 "gpuinfo-comparison"` with `good`, `bad`, `changes` (`group`, `subject`,
 `field`, `good`, `bad`, `note`) and `notes`. Devices are paired by their IDs;
-identical cards are paired only by the same address.
+identical cards are paired only by the same address. Hardware changes
+include the PCIe link (maximum, current, upstream port), MSI and MSI-X
+state, BAR sizes, driver versions and the default screen's timing and
+refresh rate. Reports without these members (0.1 and 0.2) are compared on
+what they have.

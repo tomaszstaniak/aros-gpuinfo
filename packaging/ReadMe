@@ -1,21 +1,41 @@
 GPUInfo @VERSION@
 =============
 
-GPUInfo collects what you need to report a graphics problem on AROS: which
-graphics card and driver the system uses, the screen mode and its pixel
-layout, the graphics libraries in memory and on disk, the card's sensors
-where the driver offers them, and what the last OpenGL program got from
-VirGL. It does all this without opening OpenGL, so it also works when
-OpenGL is broken or not installed, and it does not change your system.
+GPUInfo shows what is in your computer for graphics and how AROS uses it:
+each graphics card with its IDs, board maker, PCI Express link, interrupts
+and memory windows, the driver and its version, video memory, the screen
+mode with its timing and refresh rate, the display modes the driver offers,
+and the card's sensors where the driver has them. It also checks whether
+values that depend on each other agree, for example the pixel clock and
+the refresh rate, and says when a driver seems to report a value in the
+wrong unit.
+
+For problem reports it collects the graphics libraries in memory and on
+disk and what the last OpenGL program got from VirGL. All this works
+without opening OpenGL, so GPUInfo also works when OpenGL is broken or not
+installed. It only reads; it does not change your system.
 
 This package is for @TARGET@.
 
 
 Using it from Workbench
 -----------------------
-Double-click GPUInfo. It collects a report at once and shows it in
-sections on the left. Warnings about things that look wrong are at the top
-of the Summary.
+Double-click GPUInfo. It reads the system at once and shows the graphics
+card first. With more than one card, each has its own entry at the top of
+the list on the left. The other entries are:
+
+  Diagnostics     a short summary and every warning, with the values it
+                  was computed from
+  PCI and bus     PCI IDs, PCI Express link, MSI, BARs, Resizable BAR
+  Drivers         drivers, displays and their display modes
+  Displays        open screens, mode timing, refresh rate
+  Sensors         temperature, fan, voltage and power, as the driver
+                  reports them
+
+The third column says where a value comes from: the driver, the PCI
+configuration space, a measurement, a calculation, or the reference data
+file (see below). A value that is not available says why instead of
+showing 0.
 
   Notes...        what program shows the problem, what is wrong and how to
                   make it happen again; this goes into the report
@@ -26,6 +46,10 @@ of the Summary.
                   file, .txt the text, any other name both files.
   Collect again   a new report, for example after you changed something
 
+Report menu, "Read sensors again" (Right-Amiga U) reads the sensors once
+more; "Read sensors every 2 seconds" keeps them up to date. "Copy row"
+(Right-Amiga Y, or a double-click on a row) copies one value.
+
 The Project menu also opens a saved report and compares the report shown
 with an earlier "good" one.
 
@@ -33,13 +57,15 @@ Keyboard: Tab moves between the two lists and the buttons, the arrow keys
 choose a section or a row (the line under the rows shows the chosen row in
 full), and the underlined letter presses a button while no button has the
 focus. Every action is also in the menus with a Right-Amiga shortcut:
-R collect again, N notes, T render test, G OpenGL diagnostics, C copy
-section, S save, O open, D compare, Q quit.
+R collect again, U read sensors, N notes, T render test, G OpenGL
+diagnostics, Y copy row, C copy section, S save, O open, D compare, Q quit.
 
 
 Using it from a Shell
 ---------------------
   GPUInfo                            the report as text
+  GPUInfo CARD                       only the graphics cards and the
+                                     warnings
   GPUInfo JSON                       the report as JSON
   GPUInfo REPORT=RAM:gpu.txt         saved to a file (JSON with JSON)
   GPUInfo APP="Program" SYMPTOM="what is wrong" STEPS="how" WINDOW
@@ -116,11 +142,44 @@ with scan-out off. On systems whose OpenGL has no scan-out switches
 (ABIv11 distributions with Mesa 20) only the current settings are tested.
 
 
+Checks
+------
+GPUInfo compares values that depend on each other and reports what does
+not fit. It never changes a value: the warning shows the values as the
+driver gave them. Examples:
+
+- the refresh rate computed from the pixel clock and the totals of the
+  mode, against the rate the display counter measures (where the driver
+  counts frames). A result 1000 times too low means the clock is given in
+  kHz instead of Hz; old programs that use DisplayInfo.PixelSpeed then get
+  a wrong value too.
+- a power reading far above its limit, when the limit looks 1000 times too
+  small
+- the PCI Express link: a lower speed than the card supports is normal
+  when the card is idle; a narrower link usually comes from the slot. When
+  the port above the card supports less, GPUInfo says so.
+- screen bitmaps whose rows are too short for their width and format
+
+Every warning has a fixed code (for example PIXEL_CLOCK_UNIT_KHZ), so it
+can be searched for and compared between reports.
+
+
+Reference data
+--------------
+Data/gpu-specs.txt beside the program holds manufacturer specifications
+(chip, memory type and bus width, clocks, shader count) for some cards.
+These values are marked "reference": they describe the model, and a board
+can differ. GPUInfo never takes the amount of video memory from a BAR
+size. The file is plain text and can be extended; its header explains the
+format.
+
+
 What is in a report
 -------------------
-Graphics cards on the PCI bus with their numeric IDs (names come from
-DEVS:pci.ids when it is installed), the graphics drivers and the displays
-they drive, every open public screen, sensors (temperature, fan, voltage,
+Graphics cards on the PCI bus with their numeric IDs (names and board
+makers come from DEVS:pci.ids when it is installed), their PCI Express link
+and interrupts, the graphics drivers and the displays they drive with
+their display modes, every open public screen, sensors (temperature, fan, voltage,
 power) as the driver reports them, with their thresholds and limits, and
 the VirGL status. Values are kept as the system gave them; a value that
 cannot be read says why. A sensor is tied to a card only when its driver
@@ -141,6 +200,7 @@ Files
 -----
 GPUInfo         the program, with its icon
 GPUInfoProbe    the render test, started by GPUInfo
+Data            gpu-specs.txt, the reference data
 ReadMe          this file
 LICENSE         MIT licence
 
@@ -148,7 +208,12 @@ LICENSE         MIT licence
 Known limits
 ------------
 - Sensors appear only where a driver offers them; most drivers do not yet.
-- The refresh rate of a screen mode is not available from the system
-  interfaces GPUInfo reads.
+- The monitor's EDID (name, native resolution) and the VBIOS version are
+  not available: AROS drivers do not publish them.
+- A measured refresh rate needs a driver that counts frames (nvgfx,
+  amdgpu, vmwaresvga on mainline). Otherwise the rate is computed from
+  the mode's figures.
+- GPU and memory clocks in use are not published by the drivers; clocks
+  shown come from the reference data.
 - PCI BAR sizes are address windows, not the amount of video memory.
 @LIMITS@

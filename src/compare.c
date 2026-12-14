@@ -133,6 +133,69 @@ static int count_same(const gj *list, const gj *dev)
     return n;
 }
 
+/* The PCIe link: maximum and current, as "PCIe 3.0 x16" */
+static void link_of(const gj *p, const char *sp, const char *wd, char *buf, size_t len)
+{
+    long long s = 0, w = 0;
+    buf[0] = 0;
+    if (!p || !gj_get_s(p, "status") || strcmp(gj_get_s(p, "status"), "ok"))
+        return;
+    gj_get_i(p, sp, &s);
+    gj_get_i(p, wd, &w);
+    gi_pcie_link_text(buf, len, (int)s, (int)w);
+}
+
+static void link_changes(struct cmp *c, const char *subject, const gj *x, const gj *y)
+{
+    const gj *px = gj_get(x, "pcie"), *py = gj_get(y, "pcie");
+    char a[48], b[48];
+    if (!px || !py)
+        return;     /* an older report without the link: nothing to compare */
+    link_of(px, "max_speed", "max_width", a, sizeof(a));
+    link_of(py, "max_speed", "max_width", b, sizeof(b));
+    if (strcmp(a, b))
+        change(c, "adapters", subject, "PCIe link maximum", a[0] ? a : "(not read)", b[0] ? b : "(not read)",
+               "the card or its slot reports other capabilities");
+    link_of(px, "current_speed", "current_width", a, sizeof(a));
+    link_of(py, "current_speed", "current_width", b, sizeof(b));
+    if (strcmp(a, b))
+        change(c, "adapters", subject, "PCIe link now", a[0] ? a : "(not read)", b[0] ? b : "(not read)",
+               "a lower speed when idle is normal; a narrower link points to the slot or the card's seating");
+    link_of(gj_get(px, "upstream"), "max_speed", "max_width", a, sizeof(a));
+    link_of(gj_get(py, "upstream"), "max_speed", "max_width", b, sizeof(b));
+    if (strcmp(a, b))
+        change(c, "adapters", subject, "upstream port maximum", a[0] ? a : "(not read)", b[0] ? b : "(not read)",
+               "another slot or a changed board setting");
+}
+
+static void bar_changes(struct cmp *c, const char *subject, const gj *x, const gj *y)
+{
+    const gj *bx, *by;
+    for (bx = gj_get(x, "bars") ? gj_get(x, "bars")->first : NULL; bx; bx = bx->next)
+    {
+        long long ix = -1, sx = 0, sy = -1;
+        char label[32], a[32], b[32];
+        gj_get_i(bx, "index", &ix);
+        gj_get_i(bx, "size", &sx);
+        for (by = gj_get(y, "bars") ? gj_get(y, "bars")->first : NULL; by; by = by->next)
+        {
+            long long iy = -2;
+            gj_get_i(by, "index", &iy);
+            if (iy == ix)
+                gj_get_i(by, "size", &sy);
+        }
+        if (sy != sx)
+        {
+            snprintf(label, sizeof(label), "BAR %lld size", ix);
+            gi_format_bytes(a, sizeof(a), sx);
+            if (sy >= 0)
+                gi_format_bytes(b, sizeof(b), sy);
+            change(c, "adapters", subject, label, a, sy >= 0 ? b : "(absent)",
+                   "an address window: firmware settings such as Resizable BAR or Above 4G decoding change it");
+        }
+    }
+}
+
 static void compare_adapters(struct cmp *c, const gj *g, const gj *b)
 {
     const gj *lg = gj_path(g, "pci.display_controllers"), *lb = gj_path(b, "pci.display_controllers");
@@ -178,6 +241,10 @@ static void compare_adapters(struct cmp *c, const gj *g, const gj *b)
                    "same IDs at another address: the boot order or slot changed");
         field(c, "adapters", subject, x, match, "revision", "revision");
         field(c, "adapters", subject, x, match, "owner", "owner");
+        link_changes(c, subject, x, match);
+        field(c, "adapters", subject, gj_get(x, "msi"), gj_get(match, "msi"), "enabled", "MSI enabled");
+        field(c, "adapters", subject, gj_get(x, "msix"), gj_get(match, "msix"), "enabled", "MSI-X enabled");
+        bar_changes(c, subject, x, match);
         joined(gj_get(x, "drivers"), dg, sizeof(dg));
         joined(gj_get(match, "drivers"), db, sizeof(db));
         if (strcmp(dg, db))
@@ -219,6 +286,8 @@ static void compare_drivers(struct cmp *c, const gj *g, const gj *b)
             continue;
         }
         field(c, "drivers", name, x, y, "hardware_name", "hardware");
+        if (gj_get(x, "version") && gj_get(y, "version"))
+            field(c, "drivers", name, x, y, "version", "version");
         field(c, "drivers", name, x, y, "driver_name", "CyberGraphX name");
         field(c, "drivers", name, x, y, "windowed", "hosted window");
         field(c, "drivers", name, gj_get(x, "memory"), gj_get(y, "memory"), "total", "video memory");
@@ -272,6 +341,22 @@ static void compare_screens(struct cmp *c, const gj *g, const gj *b)
     }
     for (i = 0; keys[i]; i++)
         field(c, "display mode", "default screen", x, y, keys[i], NULL);
+    {
+        const gj *tx = gj_get(x, "timing"), *ty = gj_get(y, "timing");
+        static const char *const tk[] = { "pixel_clock_hz", "htotal", "vtotal", "flags", NULL };
+        long long rx = 0, ry = 0;
+        if (gj_get(tx, "sync") && gj_get(ty, "sync"))
+            for (i = 0; tk[i]; i++)
+                field(c, "display mode", "default screen", gj_get(tx, "sync"), gj_get(ty, "sync"), tk[i], NULL);
+        if (gj_get_i(tx, "refresh_mhz", &rx) && gj_get_i(ty, "refresh_mhz", &ry) && rx != ry)
+        {
+            char a[32], b[32];
+            gi_format_mhz(a, sizeof(a), rx);
+            gi_format_mhz(b, sizeof(b), ry);
+            change(c, "display mode", "default screen", "refresh rate", a, b, "derived from the driver's timing");
+        }
+        field(c, "display mode", "default screen", tx, ty, "pixel_speed_ns", "DisplayInfo.PixelSpeed");
+    }
 }
 
 /* A test is named by its name and stage together */

@@ -25,6 +25,7 @@ OOP_AttrBase HiddDisplayAttrBase;
 #endif
 
 static int haveHidd, haveHW, havePCIDev, haveTelemetry, haveGfx, haveBitMap;
+static int light_walk;      /* sensors only: skip the mode lists */
 #if GI_HAVE_DISPLAY_CLASS
 static int haveDisplay;
 #endif
@@ -92,6 +93,9 @@ struct pciwalk
     struct gi_coll *c;
     gj *devices;
     int total;
+    struct { OOP_Object *o; UBYTE secbus; } bridges[GI_MAX_OBJS];
+    int nbridges;
+    UBYTE devbus[GI_MAX_OBJS];
 };
 
 static void pci_hex(gj *o, const char *key, IPTR v, int digits)
@@ -114,6 +118,17 @@ AROS_UFH3S(void, pciEnumFunc,
 
     (void)msg;
     w->total++;
+    {
+        IPTR isb = 0, sb = 0;
+        OOP_GetAttr(dev, aHidd_PCIDevice_isBridge, &isb);
+        if (isb && w->nbridges < GI_MAX_OBJS)
+        {
+            OOP_GetAttr(dev, aHidd_PCIDevice_SecBus, &sb);
+            w->bridges[w->nbridges].o = dev;
+            w->bridges[w->nbridges].secbus = (UBYTE)sb;
+            w->nbridges++;
+        }
+    }
     OOP_GetAttr(dev, aHidd_PCIDevice_Class, &cls);
     OOP_GetAttr(dev, aHidd_PCIDevice_SubClass, &sub);
     OOP_GetAttr(dev, aHidd_PCIDevice_Interface, &ifc);
@@ -162,7 +177,9 @@ AROS_UFH3S(void, pciEnumFunc,
     v = 0;
     OOP_GetAttr(dev, aHidd_PCIDevice_CapabilityPCIE, &v);
     gj_set_bool(e, "pci_express", v != 0);
+    gi_pci_details(dev, e);
     gj_set_arr(e, "drivers");   /* filled from relations by the HW walk */
+    w->devbus[w->c->npci] = (UBYTE)bus;
 
     w->c->pci[w->c->npci].object = dev;
     snprintf(w->c->pci[w->c->npci].id, sizeof(w->c->pci[0].id), "%s", addr);
@@ -172,14 +189,31 @@ AROS_UFH3S(void, pciEnumFunc,
     AROS_USERFUNC_EXIT
 }
 
-/* Vendor and device names from DEVS:pci.ids, when that file is installed.
-   One pass, at most 4 MB read; numeric IDs stay the reference. */
+/* Vendor, device and board names from DEVS:pci.ids, when that file is
+   installed. One pass, at most 4 MB read; numeric IDs stay the reference.
+   The board name is the subsystem line under the device; the board maker
+   is the vendor entry of the subsystem vendor ID. */
+static unsigned hexid(const gj *node, const char *key)
+{
+    const char *s = gj_get_s(node, key);
+    return s ? (unsigned)strtoul(s, NULL, 16) : 0xffffffffu;
+}
+
+static char *name_after(char *line, int skip)
+{
+    char *name = line + skip;
+    name[strcspn(name, "\r\n")] = 0;
+    while (*name == ' ')
+        name++;
+    return name;
+}
+
 static void pci_names(struct gi_coll *c, gj *pciobj)
 {
     BPTR fh;
     char line[256];
-    unsigned vend = 0xffffffffu;
-    int i, found = 0, left = c->npci;
+    unsigned vend = 0xffffffffu, prod = 0xffffffffu;
+    int i;
     long bytes = 0;
 
     if (!c->npci)
@@ -190,52 +224,80 @@ static void pci_names(struct gi_coll *c, gj *pciobj)
         return;
     }
     gj_set_str(pciobj, "names_source", "DEVS:pci.ids");
-    while (left > 0 && bytes < 4L * 1024 * 1024 && FGets(fh, (STRPTR)line, sizeof(line)))
+    while (bytes < 4L * 1024 * 1024 && FGets(fh, (STRPTR)line, sizeof(line)))
     {
         bytes += (long)strlen(line);
-        if (line[0] == '#' || line[0] == '\n')
+        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r')
             continue;
         if (line[0] == 'C' && line[1] == ' ')
             break;      /* class list follows the devices */
         if (line[0] != '\t')
         {
             vend = (unsigned)strtoul(line, NULL, 16);
+            prod = 0xffffffffu;
             for (i = 0; i < c->npci; i++)
             {
-                const char *vid = gj_get_s(c->pci[i].node, "vendor_id");
-                if (vid && strtoul(vid, NULL, 16) == vend && !gj_get(c->pci[i].node, "vendor_name"))
-                {
-                    char *name = line + 4;
-                    name[strcspn(name, "\r\n")] = 0;
-                    while (*name == ' ')
-                        name++;
-                    gj_set(c->pci[i].node, "vendor_name", gi_safe_str(name, 96));
-                }
+                gj *n = c->pci[i].node;
+                if (hexid(n, "vendor_id") == vend && !gj_get(n, "vendor_name"))
+                    gj_set(n, "vendor_name", gi_safe_str(name_after(line, 4), 96));
+                if (hexid(n, "subsystem_vendor_id") == vend && !gj_get(n, "subsystem_vendor_name"))
+                    gj_set(n, "subsystem_vendor_name", gi_safe_str(name_after(line, 4), 96));
             }
         }
         else if (line[1] != '\t')
         {
-            unsigned prod = (unsigned)strtoul(line + 1, NULL, 16);
+            prod = (unsigned)strtoul(line + 1, NULL, 16);
             for (i = 0; i < c->npci; i++)
             {
-                const char *vid = gj_get_s(c->pci[i].node, "vendor_id");
-                const char *pid = gj_get_s(c->pci[i].node, "product_id");
-                if (vid && pid && strtoul(vid, NULL, 16) == vend && strtoul(pid, NULL, 16) == prod &&
-                    !gj_get(c->pci[i].node, "product_name"))
-                {
-                    char *name = line + 6;
-                    name[strcspn(name, "\r\n")] = 0;
-                    while (*name == ' ')
-                        name++;
-                    gj_set(c->pci[i].node, "product_name", gi_safe_str(name, 120));
-                    found++;
-                    left--;
-                }
+                gj *n = c->pci[i].node;
+                if (hexid(n, "vendor_id") == vend && hexid(n, "product_id") == prod && !gj_get(n, "product_name"))
+                    gj_set(n, "product_name", gi_safe_str(name_after(line, 6), 120));
+            }
+        }
+        else
+        {
+            unsigned sv = 0, sd = 0;
+            if (sscanf(line + 2, "%x %x", &sv, &sd) != 2)
+                continue;
+            for (i = 0; i < c->npci; i++)
+            {
+                gj *n = c->pci[i].node;
+                if (hexid(n, "vendor_id") == vend && hexid(n, "product_id") == prod &&
+                    hexid(n, "subsystem_vendor_id") == sv && hexid(n, "subsystem_id") == sd &&
+                    !gj_get(n, "subsystem_name"))
+                    gj_set(n, "subsystem_name", gi_safe_str(name_after(line, 12), 120));
             }
         }
     }
     Close(fh);
-    (void)found;
+}
+
+/* Reference specifications from the file beside the program */
+static void pci_reference(struct gi_coll *c, gj *pciobj)
+{
+    static const char path[] = "PROGDIR:Data/gpu-specs.txt";
+    char err[160];
+    size_t len = 0;
+    char *text;
+    int i;
+    if (!c->npci)
+        return;
+    text = gi_load_file(path, 2L * 1024 * 1024, &len, err, sizeof(err));
+    if (!text)
+    {
+        gj_set(pciobj, "reference_source", gj_strf("none (%s)", err));
+        return;
+    }
+    gj_set_str(pciobj, "reference_source", path);
+    for (i = 0; i < c->npci; i++)
+    {
+        gj *n = c->pci[i].node;
+        gj *ref = gi_specdb_lookup(text, hexid(n, "vendor_id"), hexid(n, "product_id"),
+                                   hexid(n, "subsystem_vendor_id"), hexid(n, "subsystem_id"));
+        if (ref)
+            gj_set(n, "reference", ref);
+    }
+    free(text);
 }
 
 void gi_collect_pci(struct gi_coll *c)
@@ -246,9 +308,8 @@ void gi_collect_pci(struct gi_coll *c)
     OOP_Object *pci;
 
     obtain_bases();
+    memset(&w, 0, sizeof(w));
     w.c = c;
-    w.devices = NULL;
-    w.total = 0;
     if (!haveHidd || !havePCIDev)
     {
         gj_set_str(pciobj, "status", "unavailable");
@@ -270,10 +331,28 @@ void gi_collect_pci(struct gi_coll *c)
     HIDD_PCI_EnumDevices(pci, &hook, NULL);
     OOP_DisposeObject(pci);
 
+    /* The bridge whose secondary bus a display controller is on */
+    {
+        int i, k;
+        for (i = 0; i < c->npci; i++)
+        {
+            gj *pcie = gj_get(c->pci[i].node, "pcie");
+            if (!pcie || !gj_get_s(pcie, "status") || strcmp(gj_get_s(pcie, "status"), "ok"))
+                continue;
+            for (k = 0; k < w.nbridges; k++)
+                if (w.bridges[k].secbus == w.devbus[i] && w.bridges[k].o != c->pci[i].object)
+                {
+                    gi_pci_upstream(w.bridges[k].o, pcie);
+                    break;
+                }
+        }
+    }
+
     gj_set_str(pciobj, "status", "ok");
     gj_set_int(pciobj, "device_count", w.total);
     gj_set(pciobj, "display_controllers", w.devices);
     pci_names(c, pciobj);
+    pci_reference(c, pciobj);
     snprintf(c->step_note, sizeof(c->step_note), "%d devices, %d display controllers", w.total, c->npci);
 }
 
@@ -522,6 +601,12 @@ static void add_display(gj *list, OOP_Object *disp)
         gj_set_int(d, "vblank_count", (long long)vbl);
     else
         gj_set(d, "vblank_count", gi_meas_none("unavailable", "the driver does not count frames", NULL));
+    {
+        OOP_Object *dm = NULL;
+        OOP_GetAttr(disp, aHidd_Display_DMEnumerator, (IPTR *)&dm);
+        if (!light_walk)
+            gi_collect_mode_list(dm, d, "display mode enumerator of this display");
+    }
 }
 #endif
 
@@ -560,6 +645,15 @@ static void add_driver(struct gi_coll *c, gj *list, OOP_Object *o)
     gj_set(d, "producer", get_str_attr(o, aHidd_ProducerName, 64));
     gj_set_str(d, "class", class_name(o));
     gj_set(d, "driver_name", get_str_attr(o, aHidd_Gfx_DriverName, 64));
+    {
+        IPTR nm = 0;
+        UWORD rev = 0;
+        ULONG ver;
+        OOP_GetAttr(o, aHidd_Name, &nm);
+        ver = nm ? gi_resident_version((const char *)nm, &rev) : 0;
+        if (ver)
+            gj_set(d, "version", gj_strf("%lu.%u", (unsigned long)ver, (unsigned)rev));
+    }
     v = 0;
     OOP_GetAttr(o, aHidd_Gfx_IsWindowed, &v);
     gj_set_bool(d, "windowed", v != 0);
@@ -643,6 +737,11 @@ static void add_driver(struct gi_coll *c, gj *list, OOP_Object *o)
     }
 #endif
 
+#if !GI_HAVE_DISPLAY_CLASS
+    if (!c->light)
+        gi_collect_mode_list(o, d, "graphics driver (GetMode, NextModeID)");
+#endif
+
     /* Sensors it publishes */
     {
         gj *exp = gj_set_arr(d, "exposes");
@@ -695,6 +794,7 @@ void gi_collect_hw(struct gi_coll *c)
     int i;
 
     obtain_bases();
+    light_walk = c->light;
     if (!haveHidd || !haveHW || !(root = OOP_NewObject(NULL, (CONST_STRPTR)CLID_HW_Root, NULL)))
     {
         gj_set_str(sens, "status", "unavailable");

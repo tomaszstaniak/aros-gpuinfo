@@ -89,6 +89,31 @@ extern OOP_AttrBase HiddBitMapAttrBase;
 #define aHidd_BitMap_GfxHidd    (HiddBitMapAttrBase + aoHidd_BitMap_GfxHidd)
 #define GI_HAVE_DISPLAY_CLASS 0
 
+/* Sync and pixel format interfaces: the same attribute order in both ABIs
+   (rom/hidds/gfx/gfx.conf); GetMode and NextModeID are methods of the
+   driver here, of the display mode enumerator in mainline */
+typedef IPTR HIDDT_ModeID;
+#define vHidd_ModeID_Invalid    ((HIDDT_ModeID)-1)
+#define IID_Hidd_Sync           "hidd.gfx.sync"
+#define IID_Hidd_PixFmt         "hidd.gfx.pixfmt"
+#define moHidd_Gfx_NextModeID   4
+#define moHidd_Gfx_GetMode      5
+extern OOP_AttrBase HiddSyncAttrBase;
+extern OOP_AttrBase HiddPixFmtAttrBase;
+#define aHidd_Sync_PixelClock   (HiddSyncAttrBase + 7)
+#define aHidd_Sync_HDisp        (HiddSyncAttrBase + 8)
+#define aHidd_Sync_HSyncStart   (HiddSyncAttrBase + 9)
+#define aHidd_Sync_HSyncEnd     (HiddSyncAttrBase + 10)
+#define aHidd_Sync_HTotal       (HiddSyncAttrBase + 11)
+#define aHidd_Sync_VDisp        (HiddSyncAttrBase + 12)
+#define aHidd_Sync_VSyncStart   (HiddSyncAttrBase + 13)
+#define aHidd_Sync_VSyncEnd     (HiddSyncAttrBase + 14)
+#define aHidd_Sync_VTotal       (HiddSyncAttrBase + 15)
+#define aHidd_Sync_Description  (HiddSyncAttrBase + 16)
+#define aHidd_Sync_Flags        (HiddSyncAttrBase + 21)
+#define aHidd_PixFmt_Depth      (HiddPixFmtAttrBase + 9)
+#define aHidd_PixFmt_CgxPixFmt  (HiddPixFmtAttrBase + 17)
+
 #else
 #error "Build with -DGI_ABI_V1 or -DGI_ABI_V11"
 #endif

@@ -55,6 +55,11 @@ static void text_row(void *ud, const struct gi_row *r)
 
 char *gi_text_report(const gj *report, size_t *len)
 {
+    return gi_text_sections(report, 0, len);
+}
+
+char *gi_text_sections(const gj *report, unsigned long mask, size_t *len)
+{
     struct tb t = { NULL, 0, 0, 1 };
     int s;
     char head[160];
@@ -72,7 +77,7 @@ char *gi_text_report(const gj *report, size_t *len)
         const char *title = gi_section_title(s);
         size_t i, n = strlen(title);
         char under[64];
-        if (!gi_section_present(report, s))
+        if (!gi_section_present(report, s) || (mask && !(mask & (1ul << s))))
             continue;
         add(&t, "\n");
         add(&t, title);

@@ -151,10 +151,17 @@ static void test_gm204(void)
     const gj *w, *e;
     char *text;
     gi_analyse(r);
-    w = warning(r, "SENSOR_ABOVE_MAXIMUM");
-    CHECK(w != NULL, "board power above its maximum is flagged");
-    CHECK(w && strstr(gj_get_s(w, "message"), "32539") && strstr(gj_get_s(w, "message"), "195"),
-          "both raw values in the warning");
+    w = warning(r, "POWER_LIMIT_UNIT_SUSPECT");
+    CHECK(w != NULL, "GM204: board power 1000 times above its limit is a unit suspicion");
+    CHECK(w && !strcmp(gj_get_s(w, "severity"), "error"), "unit suspicion is an error");
+    {
+        long long v = 0, m = 0;
+        gj_get_i(gj_get(w, "values"), "value", &v);
+        gj_get_i(gj_get(w, "values"), "max", &m);
+        CHECK(v == 32539 && m == 195, "both raw values kept in the warning");
+        CHECK(w && strstr(gj_get_s(w, "message"), "32.539 W") && strstr(gj_get_s(w, "message"), "0.195 W") &&
+              strstr(gj_get_s(w, "message"), "195 W"), "message shows reported limit and the 1000x reading");
+    }
     e = gj_at(gj_get(gj_at(gj_path(r, "sensors.objects"), 2), "entries"), 1);
     CHECK(e && gj_get_i(e, "value", NULL), "entry still there");
     {
@@ -164,14 +171,14 @@ static void test_gm204(void)
         CHECK(v == 32539 && m == 195, "raw values unchanged by the analysis");
         CHECK(!gj_get(e, "percent") && !gj_get(e, "utilization"), "no made-up utilization");
     }
-    CHECK(count_warning(r, "SENSOR_ABOVE_MAXIMUM") == 1, "the threshold (95 C, max 0) is not flagged");
+    CHECK(count_warning(r, "SENSOR_ABOVE_MAXIMUM") == 0, "no generic duplicate; the threshold (95 C, max 0) is not flagged");
     CHECK(warning(r, "SENSOR_UNASSIGNED") != NULL, "ACPI zone without relation is unassigned");
     CHECK(warning(r, "SENSOR_ENTRY_UNANSWERED") != NULL, "unanswered entry noted");
     CHECK(warning(r, "COMPONENT_VERSION_DIFFERS") != NULL, "gl.library 20.3 in memory vs 20.4 file");
     CHECK(gj_get(r, "summary") && gj_get(r, "summary")->count >= 3, "summary lines");
     {
         const gj *w0 = gj_get(r, "warnings")->first;
-        CHECK(w0 && !strcmp(gj_get_s(w0, "severity"), "warning"), "warnings come before notes");
+        CHECK(w0 && !strcmp(gj_get_s(w0, "severity"), "error"), "errors come first");
     }
     text = gi_text_report(r, NULL);
     CHECK(text && strstr(text, "Passive") && strstr(text, "95 C") && strstr(text, "threshold"), "threshold stays a threshold in text");
@@ -437,6 +444,456 @@ static void test_modes(void)
     gj_free(r);
 }
 
+/*** 0.3.0: hardware facts and consistency checks *************************/
+
+static gj *mk(const char *json)
+{
+    char err[160];
+    gj *r = gj_parse(json, strlen(json), err, sizeof(err));
+    if (!r)
+    {
+        printf("inline fixture: %s\n", err);
+        exit(2);
+    }
+    gi_analyse(r);
+    return r;
+}
+
+/* A report with one screen whose sync has the given figures */
+static gj *screen_report(long long pc, long long ht, long long vt, long long flags, long long ps, long long measured)
+{
+    char buf[2400];
+    char meas[200] = "";
+    if (measured >= 0)
+        snprintf(meas, sizeof(meas), ", \"measured\": {\"status\": \"ok\", \"frames\": 30, \"interval_ms\": 500, "
+                 "\"refresh_mhz\": %lld}", measured);
+    snprintf(buf, sizeof(buf),
+             "{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"screens\": [{\"public_name\": \"Workbench\", "
+             "\"default\": true, \"width\": 1920, \"height\": 1080, \"depth\": 24, \"pixel_format\": \"BGRA32\", "
+             "\"bytes_per_pixel\": 4, \"bytes_per_row\": 7680, \"timing\": {%s\"sync\": {\"status\": \"ok\", "
+             "\"hdisp\": 1920, \"vdisp\": 1080, \"pixel_clock_hz\": %lld, \"hsync_start\": 2008, \"hsync_end\": 2052, "
+             "\"htotal\": %lld, \"vsync_start\": 1084, \"vsync_end\": 1089, \"vtotal\": %lld, \"flags\": %lld}%s}}]}",
+             ps >= 0 ? "" : "", pc, ht, vt, flags, meas);
+    if (ps >= 0)
+    {
+        /* put pixel_speed_ns into timing */
+        char *t = strstr(buf, "\"timing\": {");
+        char rest[2400];
+        snprintf(rest, sizeof(rest), "%s", t + 11);
+        snprintf(t + 11, sizeof(buf) - (size_t)(t + 11 - buf), "\"pixel_speed_ns\": %lld, %s", ps, rest);
+    }
+    return mk(buf);
+}
+
+static void test_timing(void)
+{
+    gj *r;
+    const gj *w;
+    char b[48];
+    long long ps;
+
+    CHECK(gi_refresh_mhz(148500000ull, 2200, 1125, 0) == 60000, "1080p60 from 148.5 MHz");
+    CHECK(gi_refresh_mhz(148500ull, 2200, 1125, 0) == 60, "the same in kHz gives 0.06 Hz");
+    CHECK(gi_refresh_mhz(148351648ull, 2200, 1125, 0) == 59940, "59.94 Hz kept as a fraction");
+    CHECK(gi_refresh_mhz(74250000ull, 2200, 1125, GI_SYNC_INTERLACED) == 60000, "1080i: two fields per frame");
+    CHECK(gi_refresh_mhz(25175000ull, 800, 525, GI_SYNC_DBLSCAN) == 29970, "double scan halves the rate");
+    CHECK(gi_refresh_mhz(0, 2200, 1125, 0) == 0 && gi_refresh_mhz(148500000ull, 0, 1125, 0) == 0,
+          "zero clock or total: not computable");
+    CHECK(gi_refresh_mhz(4294967295ull, 4000000000ul, 4000000000ul, 0) == 0, "absurd totals rejected, no overflow");
+    CHECK(gi_refresh_mhz(4294967295ull, 1, 1, 0) > 0, "largest clock with tiny totals does not overflow");
+    gi_format_mhz(b, sizeof(b), 59940);
+    CHECK(!strcmp(b, "59.94 Hz"), "format 59.94 Hz");
+    gi_format_hz(b, sizeof(b), 148500000ull);
+    CHECK(!strcmp(b, "148.500 MHz"), "format 148.500 MHz");
+
+    /* #2754: correct clock */
+    ps = 1000000000LL / 148500000LL;
+    r = screen_report(148500000, 2200, 1125, 3, ps, 60000);
+    CHECK(!warning(r, "PIXEL_CLOCK_UNIT_KHZ") && !warning(r, "REFRESH_MISMATCH") && !warning(r, "PIXEL_SPEED_MISMATCH"),
+          "#2754 good: 148500000 Hz, PixelSpeed 6, counted 60 Hz: no finding");
+    gj_free(r);
+
+    /* #2754: clock in kHz */
+    r = screen_report(148500, 2200, 1125, 3, 1000000000LL / 148500, 60000);
+    w = warning(r, "PIXEL_CLOCK_UNIT_KHZ");
+    CHECK(w && !strcmp(gj_get_s(w, "severity"), "error"), "#2754 bad: 148500 Hz flagged as kHz");
+    CHECK(w && strstr(gj_get_s(w, "message"), "0.06 Hz") && strstr(gj_get_s(w, "message"), "60.00 Hz") &&
+          strstr(gj_get_s(w, "message"), "6734"), "message gives 0.06 Hz, 60.00 Hz and PixelSpeed 6734");
+    {
+        long long pc = 0;
+        gj_get_i(gj_get(w, "values"), "pixel_clock_hz", &pc);
+        CHECK(pc == 148500, "original clock kept in the values");
+        gj_get_i(gj_get(gj_get(gj_at(gj_get(r, "screens"), 0), "timing"), "sync"), "pixel_clock_hz", &pc);
+        CHECK(pc == 148500, "the driver's value stays in the report");
+    }
+    CHECK(!warning(r, "REFRESH_MISMATCH"), "one finding, not a second one for the counter");
+    gj_free(r);
+
+    /* 59.94 Hz with a kHz clock keeps its fraction in the suggestion */
+    r = screen_report(148352, 2200, 1125, 0, -1, -1);
+    w = warning(r, "PIXEL_CLOCK_UNIT_KHZ");
+    CHECK(w && strstr(gj_get_s(w, "message"), "59.94 Hz"), "kHz suggestion keeps 59.94 Hz");
+    gj_free(r);
+
+    /* A clock 1000 times too large (mHz) */
+    r = screen_report(4000000000LL, 100, 666, 0, -1, -1);
+    CHECK(warning(r, "PIXEL_CLOCK_UNIT_SUSPECT") != NULL, "60 kHz refresh, 60.06 Hz with the clock / 1000: unit suspect");
+    gj_free(r);
+    r = screen_report(4000000000LL, 2200, 1125, 0, -1, -1);
+    CHECK(warning(r, "REFRESH_IMPLAUSIBLE") != NULL, "1616 Hz, no factor of 1000 fits: implausible");
+    gj_free(r);
+
+    /* Mode figures fine, the counter disagrees */
+    r = screen_report(148500000, 2200, 1125, 0, 6, 75000);
+    CHECK(warning(r, "REFRESH_MISMATCH") != NULL, "60 Hz from the mode, 75 Hz counted: mismatch");
+    gj_free(r);
+    r = screen_report(148500000, 2200, 1125, 0, 6, 60100);
+    CHECK(!warning(r, "REFRESH_MISMATCH"), "60.1 Hz counted over 0.5 s is within tolerance");
+    gj_free(r);
+
+    /* PixelSpeed rounding: graphics.library uses integer division */
+    r = screen_report(148500000, 2200, 1125, 0, 7, -1);
+    CHECK(warning(r, "PIXEL_SPEED_MISMATCH") != NULL, "PixelSpeed 7 for 148.5 MHz (6 expected) flagged");
+    gj_free(r);
+    r = screen_report(1250000000LL, 4400, 2250, 0, 0, -1);
+    CHECK(warning(r, "PIXEL_SPEED_ZERO") != NULL, "clock above 1 GHz: PixelSpeed 0 noted");
+    gj_free(r);
+
+    /* Missing and broken figures */
+    r = screen_report(28800000, 1920, 1080, 0, -1, -1);
+    CHECK(warning(r, "TIMING_NOMINAL") && !warning(r, "TIMING_SYNC_ORDER"), "VESA-style mode without blanking: nominal");
+    gj_free(r);
+    r = screen_report(0, 2200, 1125, 0, 0, -1);
+    CHECK(warning(r, "TIMING_INCOMPLETE") != NULL && !warning(r, "PIXEL_CLOCK_UNIT_KHZ"),
+          "zero pixel clock: refresh unknown, no unit claim");
+    gj_free(r);
+    r = screen_report(148500000, 1800, 1125, 0, -1, -1);
+    CHECK(warning(r, "TIMING_TOTAL_BELOW_ACTIVE") != NULL, "htotal below the visible width");
+    gj_free(r);
+    r = mk("{\"screens\": [{\"public_name\": \"W\", \"width\": \"wide\", \"timing\": {\"sync\": {\"pixel_clock_hz\": "
+           "\"fast\", \"htotal\": null}}}]}");
+    CHECK(gj_get(r, "warnings") != NULL, "wrong types do not crash the analysis");
+    gj_free(r);
+}
+
+static void test_pcie(void)
+{
+    static const struct
+    {
+        const char *pcie, *code;
+    } cases[] =
+    {
+        { "\"max_speed\": 3, \"max_width\": 16, \"current_speed\": 3, \"current_width\": 16", NULL },
+        { "\"max_speed\": 3, \"max_width\": 16, \"current_speed\": 1, \"current_width\": 16", "PCIE_LINK_SLOWER" },
+        { "\"max_speed\": 4, \"max_width\": 16, \"current_speed\": 4, \"current_width\": 8", "PCIE_LINK_NARROWER" },
+        { "\"max_speed\": 3, \"max_width\": 16, \"current_speed\": 2, \"current_width\": 8, \"upstream\": {\"status\": "
+          "\"ok\", \"max_speed\": 2, \"max_width\": 8, \"current_speed\": 2, \"current_width\": 8}", "PCIE_LINK_LIMITED_BY_PORT" },
+        { "\"max_speed\": 2, \"max_width\": 8, \"current_speed\": 3, \"current_width\": 8", "PCIE_LINK_ABOVE_CAPABILITY" },
+        { "\"max_speed\": 3, \"max_width\": 16, \"current_speed\": 1, \"current_width\": 0", "PCIE_LINK_DOWN" },
+        { "\"max_speed\": 9, \"max_width\": 16, \"current_speed\": 9, \"current_width\": 16", "PCIE_LINK_UNKNOWN_CODE" },
+        { "\"max_speed\": 5, \"max_width\": 16, \"current_speed\": 5, \"current_width\": 3", "PCIE_LINK_UNKNOWN_CODE" },
+    };
+    static const char *const all[] =
+    {
+        "PCIE_LINK_SLOWER", "PCIE_LINK_NARROWER", "PCIE_LINK_LIMITED_BY_PORT", "PCIE_LINK_ABOVE_CAPABILITY",
+        "PCIE_LINK_DOWN", "PCIE_LINK_UNKNOWN_CODE", NULL
+    };
+    size_t i;
+    int speed, width, k;
+    char b[64];
+
+    gi_pcie_link_fields(0x00703d03ul, &speed, &width);
+    CHECK(speed == 3 && width == 16, "Link Capabilities 0x00703d03: 8 GT/s x16");
+    gi_pcie_link_fields(0x1101ul, &speed, &width);
+    CHECK(speed == 1 && width == 16, "Link Status 0x1101: 2.5 GT/s x16");
+    gi_pcie_link_text(b, sizeof(b), 3, 16);
+    CHECK(!strcmp(b, "PCIe 3.0 x16"), "PCIe 3.0 x16");
+    gi_pcie_link_text(b, sizeof(b), 6, 8);
+    CHECK(!strcmp(b, "PCIe 6.0 x8"), "PCIe 6.0 x8");
+    CHECK(!gi_pcie_generation(0) && !gi_pcie_generation(7) && !gi_pcie_width_valid(3) && gi_pcie_width_valid(32),
+          "undefined codes are not named");
+    CHECK(gi_pcie_gts(4) && !strcmp(gi_pcie_gts(4), "16.0"), "Gen4 16.0 GT/s");
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        char buf[1200];
+        gj *r;
+        int wrong = 0;
+        snprintf(buf, sizeof(buf), "{\"pci\": {\"status\": \"ok\", \"display_controllers\": [{\"address\": \"01:00.0\", "
+                 "\"vendor_id\": \"0x10de\", \"product_id\": \"0x13c0\", \"pci_express\": true, \"drivers\": [\"x\"], "
+                 "\"pcie\": {\"status\": \"ok\", %s}}]}}", cases[i].pcie);
+        r = mk(buf);
+        for (k = 0; all[k]; k++)
+            if (warning(r, all[k]) && (!cases[i].code || strcmp(all[k], cases[i].code)))
+                wrong = 1;
+        snprintf(b, sizeof(b), "PCIe case %d: %s", (int)i, cases[i].code ? cases[i].code : "no finding");
+        CHECK(!wrong && (!cases[i].code || warning(r, cases[i].code)), b);
+        if (cases[i].code && warning(r, cases[i].code))
+        {
+            const char *sev = gj_get_s(warning(r, cases[i].code), "severity");
+            int lower = strstr(cases[i].code, "SLOWER") || strstr(cases[i].code, "NARROWER") ||
+                        strstr(cases[i].code, "BY_PORT");
+            CHECK(!lower || !strcmp(sev, "info"), "a lower link is a note, never an error");
+        }
+        if (i == 1)
+        {
+            struct gi_fact f[GI_MAX_FACTS];
+            int n = gi_adapter_facts(r, 0, f, GI_MAX_FACTS), j, found = 0;
+            for (j = 0; j < n; j++)
+                if (!strcmp(f[j].label, "Bus interface") && strstr(f[j].value, "PCIe 3.0 x16 @ PCIe 1.1 x16"))
+                    found = 1;
+            CHECK(found, "card shows PCIe 3.0 x16 @ PCIe 1.1 x16");
+        }
+        gj_free(r);
+    }
+
+    /* MSI and MSI-X both on; Resizable BAR outside its list */
+    {
+        gj *r = mk("{\"pci\": {\"status\": \"ok\", \"display_controllers\": [{\"address\": \"01:00.0\", \"drivers\": [\"x\"], "
+                   "\"msi\": {\"present\": true, \"enabled\": true}, \"msix\": {\"present\": true, \"enabled\": true, "
+                   "\"table_size\": 9}, \"bars\": [{\"index\": 1, \"size\": 268435456}], \"resizable_bar\": {\"status\": "
+                   "\"ok\", \"bars\": [{\"index\": 1, \"current_size\": 536870912, \"supported_sizes\": [268435456]}]}}]}}");
+        CHECK(warning(r, "MSI_AND_MSIX_ENABLED") != NULL, "MSI and MSI-X both enabled");
+        CHECK(warning(r, "REBAR_SIZE_NOT_SUPPORTED") != NULL, "ReBAR size outside the supported list");
+        CHECK(warning(r, "REBAR_SIZE_DIFFERS") != NULL, "ReBAR size differs from pci.hidd's BAR size");
+        gj_free(r);
+    }
+}
+
+static void test_power_units(void)
+{
+    static const char *tmpl = "{\"sensors\": {\"status\": \"ok\", \"objects\": [{\"id\": \"sensor:0\", \"hardware_name\": "
+        "\"GPU Supply\", \"association\": \"relation\", \"monitors\": [{\"kind\": \"pci\", \"pci\": \"01:00.0\"}], "
+        "\"entries\": [{\"id\": \"Board Power\", \"kind\": \"reading\", \"unit_code\": %d, \"value\": %lld, \"max\": %lld, "
+        "\"status\": \"ok\"}]}]}}";
+    char buf[600];
+    gj *r;
+    snprintf(buf, sizeof(buf), tmpl, 12, 32539LL, 195LL);
+    r = mk(buf);
+    CHECK(warning(r, "POWER_LIMIT_UNIT_SUSPECT") && !warning(r, "SENSOR_ABOVE_MAXIMUM"), "GM204 0.195 W limit");
+    gj_free(r);
+    snprintf(buf, sizeof(buf), tmpl, 12, 32539LL, 195000LL);
+    r = mk(buf);
+    CHECK(!warning(r, "POWER_LIMIT_UNIT_SUSPECT") && !warning(r, "POWER_ABOVE_LIMIT") && !warning(r, "SENSOR_ABOVE_MAXIMUM"),
+          "after the fix: 32.5 W of 195 W, nothing to report");
+    gj_free(r);
+    snprintf(buf, sizeof(buf), tmpl, 12, 205000LL, 195000LL);
+    r = mk(buf);
+    CHECK(warning(r, "POWER_ABOVE_LIMIT") && !strcmp(gj_get_s(warning(r, "POWER_ABOVE_LIMIT"), "severity"), "info"),
+          "205 W of 195 W: a short peak, a note");
+    gj_free(r);
+    snprintf(buf, sizeof(buf), tmpl, 12, 0LL, 195LL);
+    r = mk(buf);
+    CHECK(warning(r, "POWER_LIMIT_IMPLAUSIBLE") != NULL, "idle reading 0, limit 0.195 W: implausible limit");
+    gj_free(r);
+    snprintf(buf, sizeof(buf), tmpl, 8, 40LL, 180LL);
+    r = mk(buf);
+    CHECK(!gj_get(r, "warnings")->count || (!warning(r, "POWER_LIMIT_IMPLAUSIBLE") && !warning(r, "POWER_LIMIT_UNIT_SUSPECT")),
+          "whole watts: 40 W of 180 W is fine");
+    gj_free(r);
+    r = mk("{\"sensors\": {\"status\": \"ok\", \"objects\": [{\"id\": \"s\", \"association\": \"relation\", \"entries\": "
+           "[{\"id\": \"Temperature\", \"kind\": \"reading\", \"unit_code\": 9, \"value\": 45, \"max\": 0, \"status\": \"ok\"}]}]}}");
+    CHECK(warning(r, "TEMPERATURE_UNIT_SUSPECT") != NULL, "45 millicelsius looks like whole degrees");
+    gj_free(r);
+}
+
+static void test_adapters_030(void)
+{
+    gj *r = load("synthetic-gm204-030.json"), *old;
+    struct gi_fact f[GI_MAX_FACTS];
+    int n, i, power = 0, board = 0, vbios = 0, bus = 0;
+    char *text;
+    gi_analyse(r);
+    CHECK(warning(r, "PIXEL_CLOCK_UNIT_KHZ") && warning(r, "MODES_PIXEL_CLOCK_UNIT_KHZ") &&
+          warning(r, "POWER_LIMIT_UNIT_SUSPECT"), "0.3.0 GM204 report: both nvgfx unit findings");
+    CHECK(warning(r, "PCIE_LINK_SLOWER") != NULL, "idle Gen1 link noted");
+    CHECK(!warning(r, "MEMORY_DIFFERS_FROM_REFERENCE"), "4096 MiB matches the reference");
+    n = gi_adapter_facts(r, 0, f, GI_MAX_FACTS);
+    for (i = 0; i < n; i++)
+    {
+        if (!strcmp(f[i].label, "Board power") && strstr(f[i].value, "0.195 W"))
+            power = 1;
+        if (!strcmp(f[i].label, "Board") && strstr(f[i].value, "MSI") && strstr(f[i].source, "pci.ids"))
+            board = 1;
+        if (!strcmp(f[i].label, "VBIOS") && !f[i].available)
+            vbios = 1;
+        if (!strcmp(f[i].label, "Bus interface") && !strcmp(f[i].source, "PCI config"))
+            bus = 1;
+    }
+    CHECK(power && board && vbios && bus, "card facts: raw power limit, board maker, VBIOS missing, link source");
+    text = gi_text_report(r, NULL);
+    CHECK(text && strstr(text, "Graphics card") && strstr(text, "PCIe 3.0 x16 @ PCIe 1.1 x16") &&
+          strstr(text, "pixel_clock_hz=148500"), "text: card section, link and the warning's values");
+    CHECK(text && !strstr(text, "\xe2\x80\x94"), "no em dash");
+    free(text);
+
+    /* compared with the same card after both fixes and at full link speed */
+    old = load("synthetic-gm204-030.json");
+    {
+        gj *s = gj_get(gj_at(gj_get(old, "screens"), 0), "timing");
+        gj *p = gj_get(gj_at(gj_path(old, "pci.display_controllers"), 0), "pcie");
+        gj_put(gj_get(s, "sync"), "pixel_clock_hz", gj_int(148500000));
+        gj_put(p, "current_speed", gj_int(3));
+        gj_put(p, "current_width", gj_int(8));
+        gi_analyse(old);
+        {
+            gj *c = gi_compare(old, r);
+            const gj *x;
+            int clk = 0, link = 0;
+            for (x = gj_get(c, "changes") ? gj_get(c, "changes")->first : NULL; x; x = x->next)
+            {
+                const char *fl = gj_get_s(x, "field");
+                if (fl && !strcmp(fl, "pixel_clock_hz"))
+                    clk = 1;
+                if (fl && !strcmp(fl, "PCIe link now") && strstr(gj_get_s(x, "good"), "PCIe 3.0 x8"))
+                    link = 1;
+            }
+            CHECK(clk && link, "comparison shows the pixel clock and the link change");
+            gj_free(c);
+        }
+    }
+    gj_free(old);
+    gj_free(r);
+}
+
+static void test_inventory(void)
+{
+    gj *r;
+    struct gi_fact f[GI_MAX_FACTS];
+    int n, i, nodrv = 0, virt = 0;
+    /* two identical cards, one without a driver, plus an emulated VGA */
+    r = mk("{\"pci\": {\"status\": \"ok\", \"display_controllers\": ["
+           "{\"address\": \"01:00.0\", \"vendor_id\": \"0x10de\", \"product_id\": \"0x13ba\", \"subsystem_vendor_id\": \"0x10de\", "
+           "\"subsystem_id\": \"0x1097\", \"kind\": \"physical\", \"drivers\": [\"nvgfx.hidd (driver:0)\"]},"
+           "{\"address\": \"02:00.0\", \"vendor_id\": \"0x10de\", \"product_id\": \"0x13ba\", \"subsystem_vendor_id\": \"0x10de\", "
+           "\"subsystem_id\": \"0x1097\", \"kind\": \"physical\", \"drivers\": []},"
+           "{\"address\": \"00:02.0\", \"vendor_id\": \"0x1234\", \"product_id\": \"0x1111\", \"kind\": \"virtual\", "
+           "\"kind_basis\": \"QEMU standard VGA (Bochs display interface)\", \"drivers\": []}]},"
+           "\"drivers\": [{\"id\": \"driver:0\", \"name\": \"nvgfx.hidd\", \"pci\": [\"01:00.0\"], \"memory\": {\"total\": "
+           "{\"status\": \"unavailable\", \"reason\": \"not reported\"}}}],"
+           "\"sensors\": {\"status\": \"ok\", \"objects\": [{\"id\": \"sensor:0\", \"association\": \"relation\", "
+           "\"monitors\": [{\"kind\": \"pci\", \"pci\": \"02:00.0\"}], \"entries\": [{\"id\": \"Temperature\", \"kind\": "
+           "\"reading\", \"unit_code\": 9, \"value\": 51000, \"status\": \"ok\"}]}]}}");
+    CHECK(gi_adapter_count(r) == 3, "three adapters");
+    CHECK(warning(r, "IDENTICAL_ADAPTERS") != NULL, "identical cards noted");
+    CHECK(count_warning(r, "ADAPTER_UNCLAIMED") == 2, "second card and the emulated VGA unclaimed");
+    n = gi_adapter_facts(r, 1, f, GI_MAX_FACTS);
+    for (i = 0; i < n; i++)
+    {
+        if (!strcmp(f[i].label, "Driver") && !f[i].available)
+            nodrv = 1;
+        if (!strcmp(f[i].label, "Temperature") && strstr(f[i].value, "51 C"))
+            nodrv++;
+    }
+    CHECK(nodrv == 2, "card without driver: no driver, but its own sensor by relation");
+    n = gi_adapter_facts(r, 0, f, GI_MAX_FACTS);
+    for (i = 0; i < n; i++)
+        if (!strcmp(f[i].label, "Temperature"))
+            nodrv = 99;
+    CHECK(nodrv == 2, "the first card does not get the second card's sensor");
+    n = gi_adapter_facts(r, 2, f, GI_MAX_FACTS);
+    for (i = 0; i < n; i++)
+        if (!strcmp(f[i].label, "Kind") && strstr(f[i].value, "virtual: QEMU"))
+            virt = 1;
+    CHECK(virt, "emulated VGA shown as virtual");
+    CHECK(gi_virtual_device(0x1af4, 0x1050) && gi_virtual_device(0x15ad, 0x0405) && !gi_virtual_device(0x10de, 0x13c0) &&
+          !gi_virtual_device(0x1234, 0x2222), "virtual devices by vendor and device ID only");
+    gj_free(r);
+
+    /* hosted or no PCI: one entry from the driver */
+    r = mk("{\"pci\": {\"status\": \"unavailable\", \"reason\": \"no PCI bus\"}, \"drivers\": [{\"id\": \"driver:0\", "
+           "\"name\": \"cocoa.hidd\", \"hardware_name\": \"Hosted display\"}]}");
+    CHECK(gi_adapter_count(r) == 1, "no PCI: the driver is the only entry");
+    n = gi_adapter_facts(r, 0, f, GI_MAX_FACTS);
+    CHECK(n > 0 && strstr(f[0].value, "Hosted display"), "named after the driver");
+    gj_free(r);
+}
+
+static void test_specdb(void)
+{
+    static const char db[] =
+        "# GPUInfo reference specifications\n# version 2026-12-14\n\n"
+        "[10de:13c0]\nchip: GM204\nmemory_size_mib: 4096\nboost_clock: 1216 MHz\nsource: chip page\n\n"
+        "[10de:13c0 1462:3170]\nboost_clock: 1253 MHz\nsource: board page\n\n"
+        "[bad line\nnot a field\n: empty key\nkey with space: x\n\n"
+        "[10de:13ba]\nchip: GM107\n";
+    gj *a = gi_specdb_lookup(db, 0x10de, 0x13c0, 0x1462, 0x3170), *b = gi_specdb_lookup(db, 0x10de, 0x13c0, 0x10de, 0x1131);
+    gj *c = gi_specdb_lookup(db, 0x1002, 0x67df, 0, 0), *d = gi_specdb_lookup(db, 0x10de, 0x13ba, 0, 0);
+    CHECK(a && !strcmp(gj_get_s(gj_get(a, "fields"), "boost_clock"), "1253 MHz") &&
+          !strcmp(gj_get_s(gj_get(a, "fields"), "chip"), "GM204") && strstr(gj_get_s(a, "match"), "board") &&
+          gj_get(a, "sources")->count == 2, "board record adds to and replaces the chip record");
+    CHECK(b && !strcmp(gj_get_s(gj_get(b, "fields"), "boost_clock"), "1216 MHz") && strstr(gj_get_s(b, "match"), "chip"),
+          "another board gets only the chip record");
+    CHECK(!c, "unknown device: no reference data");
+    CHECK(d && gj_get(d, "fields")->count == 1, "malformed lines ignored");
+    CHECK(a && !strcmp(gj_get_s(a, "database_version"), "2026-12-14"), "database version read");
+    CHECK(!gi_specdb_lookup(NULL, 0x10de, 0x13c0, 0, 0), "no database: nothing");
+    {
+        /* the file shipped in the package */
+        char path[600], *text;
+        FILE *f;
+        long n;
+        snprintf(path, sizeof(path), "%s/../../packaging/Data/gpu-specs.txt", dir);
+        f = fopen(path, "rb");
+        CHECK(f != NULL, "shipped gpu-specs.txt found");
+        if (f)
+        {
+            gj *g;
+            fseek(f, 0, SEEK_END);
+            n = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            text = calloc(1, (size_t)n + 1);
+            if (fread(text, 1, (size_t)n, f) != (size_t)n)
+                n = 0;
+            fclose(f);
+            g = gi_specdb_lookup(text, 0x10de, 0x13c0, 0x10de, 0x1131);
+            CHECK(g && !strcmp(gj_get_s(gj_get(g, "fields"), "chip"), "GM204") && gj_get(g, "sources")->count >= 1,
+                  "shipped data: GTX 980 with sources");
+            gj_free(g);
+            free(text);
+        }
+    }
+    gj_free(a);
+    gj_free(b);
+    gj_free(d);
+}
+
+static void test_old_reports(void)
+{
+    static const char *const files[] =
+    {
+        "synthetic-gm204.json", "synthetic-two-gm204.json", "synthetic-good-probe.json", "synthetic-virgl-counters.json", NULL
+    };
+    int i;
+    for (i = 0; files[i]; i++)
+    {
+        gj *r = load(files[i]);
+        char *text;
+        struct gi_fact f[GI_MAX_FACTS];
+        char what[160];
+        gi_analyse(r);
+        text = gi_text_report(r, NULL);
+        snprintf(what, sizeof(what), "%s (0.1/0.2 report): analysed, card section, no link or timing claims", files[i]);
+        CHECK(text && strstr(text, "Graphics card") && !warning(r, "PCIE_LINK_DOWN") && !warning(r, "TIMING_INCOMPLETE") &&
+              !warning(r, "PIXEL_CLOCK_UNIT_KHZ") && (gi_adapter_count(r) == 0 || gi_adapter_facts(r, 0, f, GI_MAX_FACTS) > 3),
+              what);
+        free(text);
+        gj_free(r);
+    }
+}
+
+static void test_screen_geometry(void)
+{
+    gj *r = mk("{\"screens\": [{\"public_name\": \"A\", \"width\": 1920, \"height\": 1080, \"pixel_format\": \"BGRA32\", "
+               "\"bytes_per_pixel\": 4, \"bytes_per_row\": 4096, \"bitmap_width\": 1920, \"bitmap_height\": 1080, \"depth\": 24},"
+               "{\"public_name\": \"B\", \"width\": 800, \"height\": 600, \"pixel_format\": \"RGB16\", "
+               "\"bytes_per_pixel\": 4, \"bytes_per_row\": 3200, \"bitmap_width\": 640, \"bitmap_height\": 480, \"depth\": 16}]}");
+    CHECK(warning(r, "SCREEN_ROW_TOO_SHORT") && !strcmp(gj_get_s(warning(r, "SCREEN_ROW_TOO_SHORT"), "subject"), "A"),
+          "4096-byte rows for 1920 BGRA32 pixels");
+    CHECK(warning(r, "SCREEN_FORMAT_BPP_MISMATCH") && warning(r, "SCREEN_BITMAP_SMALLER"), "RGB16 with 4 bytes, small bitmap");
+    gj_free(r);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "tests/fixtures";
@@ -448,6 +905,14 @@ int main(int argc, char **argv)
     test_virgl_counters();
     test_modes();
     test_mode_evidence();
+    test_timing();
+    test_pcie();
+    test_power_units();
+    test_adapters_030();
+    test_inventory();
+    test_specdb();
+    test_old_reports();
+    test_screen_geometry();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

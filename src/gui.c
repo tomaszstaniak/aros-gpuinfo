@@ -37,6 +37,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 #ifdef GI_ABI_V11
 #define MODES_SUPPORTED 0   /* Mesa 20 of these systems has no scan-out switches */
@@ -58,20 +59,25 @@ enum
 {
     ID_COLLECT = 1, ID_NOTES, ID_PROBE, ID_COPY, ID_COPYALL, ID_SAVE, ID_OPEN, ID_COMPARE, ID_SECTION,
     ID_NOTES_OK, ID_NOTES_CANCEL, ID_ABOUT, ID_CMP_COPY, ID_CMP_SAVE, ID_CMP_CLOSE, ID_QUIT, ID_ROW,
-    ID_DIAG, ID_DIAG_TEST, ID_DIAG_ALL, ID_DIAG_STOP, ID_DIAG_START, ID_DIAG_CLOSE
+    ID_DIAG, ID_DIAG_TEST, ID_DIAG_ALL, ID_DIAG_STOP, ID_DIAG_START, ID_DIAG_CLOSE, ID_SENS_NOW, ID_SENS_AUTO,
+    ID_COPYROW
 };
+
+#define MAX_ENTRIES (GI_SEC_COUNT + 16)
 
 /*** State *******************************************************************/
 
 static struct
 {
-    Object *app, *win, *status, *sections, *rows, *detail, *btnCollect, *btnNotes, *btnProbe, *btnCopy, *btnSave;
+    Object *app, *win, *status, *sections, *rows, *rowsView, *detail, *btnCollect, *btnNotes, *btnProbe, *btnCopy, *btnSave;
     Object *nwin, *nApp, *nVer, *nSym, *nSteps, *nPres;
     Object *cwin, *crows, *cstatus;
     Object *dwin, *dInfo, *dMode, *dTest, *dAll, *dStop, *dMatrix, *dDiag, *dProg, *dArgs, *dStart, *dStatus;
     gj *snap;               /* the snapshot shown; never NULL after start */
     char snap_origin[360];  /* "Collected 17:20:43" or "Opened RAM:x.json" */
-    int secmap[GI_SEC_COUNT], nsec, cursec;
+    int secmap[MAX_ENTRIES], cardmap[MAX_ENTRIES], nsec, cursec, curcard;
+    int sens_auto, sens_ticks;
+    Object *menuAuto;
     struct gi_incident incident;
     const char *entry;
     /* collection in another process */
@@ -278,7 +284,9 @@ static void show_section(void)
 {
     set(G.rows, MUIA_List_Quiet, TRUE);
     DoMethod(G.rows, MUIM_List_Clear);
-    if (G.snap && G.cursec >= 0)
+    if (G.snap && G.cursec == GI_SEC_CARD)
+        gi_view_card(G.snap, G.curcard, add_row, G.rows);
+    else if (G.snap && G.cursec >= 0)
         gi_view_section(G.snap, G.cursec, add_row, G.rows);
     set(G.rows, MUIA_List_Quiet, FALSE);
     if (G.detail)
@@ -287,39 +295,55 @@ static void show_section(void)
 
 static void fill_sections(void)
 {
-    static char titles[GI_SEC_COUNT][64];
-    int s, keep = G.cursec, activate = 0;
+    static char titles[MAX_ENTRIES][96];
+    int s, keep = G.cursec, keepcard = G.curcard, activate = 0;
     set(G.sections, MUIA_List_Quiet, TRUE);
     DoMethod(G.sections, MUIM_List_Clear);
     G.nsec = 0;
-    for (s = 0; s < GI_SEC_COUNT; s++)
+    for (s = 0; s < GI_SEC_COUNT && G.nsec < MAX_ENTRIES; s++)
     {
         const gj *w = gj_get(G.snap, "warnings");
+        int ncards = 1, k;
         if (!gi_section_present(G.snap, s))
             continue;
-        if (s == GI_SEC_SUMMARY && w && w->count)
-            snprintf(titles[s], sizeof(titles[s]), "%s (%lu)", gi_section_title(s), (unsigned long)w->count);
-        else if (s == GI_SEC_ADAPTERS && gj_path(G.snap, "pci.display_controllers"))
-            snprintf(titles[s], sizeof(titles[s]), "%s (%lu)", gi_section_title(s),
-                     (unsigned long)gj_path(G.snap, "pci.display_controllers")->count);
-        else if (s == GI_SEC_SENSORS && gj_path(G.snap, "sensors.objects"))
+        if (s == GI_SEC_CARD)
+            ncards = gi_adapter_count(G.snap) > 1 ? gi_adapter_count(G.snap) : 1;
+        for (k = 0; k < ncards && G.nsec < MAX_ENTRIES; k++)
         {
-            const gj *o;
-            unsigned long n = 0;
-            for (o = gj_path(G.snap, "sensors.objects")->first; o; o = o->next)
-                if (!gj_get_s(o, "name") || strcmp(gj_get_s(o, "name"), "virgl.hidd"))
-                    n++;
-            snprintf(titles[s], sizeof(titles[s]), "%s (%lu)", gi_section_title(s), n);
+            char *t = titles[G.nsec];
+            if (s == GI_SEC_CARD && ncards > 1)
+            {
+                char name[90];
+                gi_adapter_title(G.snap, k, name, sizeof(name));
+                snprintf(t, sizeof(titles[0]), "%s", name);
+            }
+            else if (s == GI_SEC_SUMMARY && w && w->count)
+                snprintf(t, sizeof(titles[0]), "%s (%lu)", gi_section_title(s), (unsigned long)w->count);
+            else if (s == GI_SEC_ADAPTERS && gj_path(G.snap, "pci.display_controllers"))
+                snprintf(t, sizeof(titles[0]), "%s (%lu)", gi_section_title(s),
+                         (unsigned long)gj_path(G.snap, "pci.display_controllers")->count);
+            else if (s == GI_SEC_SENSORS && gj_path(G.snap, "sensors.objects"))
+            {
+                const gj *o;
+                unsigned long n = 0;
+                for (o = gj_path(G.snap, "sensors.objects")->first; o; o = o->next)
+                    if (!gj_get_s(o, "name") || strcmp(gj_get_s(o, "name"), "virgl.hidd"))
+                        n++;
+                snprintf(t, sizeof(titles[0]), "%s (%lu)", gi_section_title(s), n);
+            }
+            else
+                snprintf(t, sizeof(titles[0]), "%s", gi_section_title(s));
+            if (s == keep && (s != GI_SEC_CARD || ncards == 1 || k == keepcard))
+                activate = G.nsec;
+            G.secmap[G.nsec] = s;
+            G.cardmap[G.nsec] = (s == GI_SEC_CARD && ncards > 1) ? k : -1;
+            DoMethod(G.sections, MUIM_List_InsertSingle, (IPTR)t, MUIV_List_Insert_Bottom);
+            G.nsec++;
         }
-        else
-            snprintf(titles[s], sizeof(titles[s]), "%s", gi_section_title(s));
-        if (s == keep)
-            activate = G.nsec;
-        G.secmap[G.nsec++] = s;
-        DoMethod(G.sections, MUIM_List_InsertSingle, (IPTR)titles[s], MUIV_List_Insert_Bottom);
     }
     set(G.sections, MUIA_List_Quiet, FALSE);
     G.cursec = G.nsec ? G.secmap[activate] : -1;
+    G.curcard = G.nsec ? G.cardmap[activate] : -1;
     nnset(G.sections, MUIA_List_Active, activate);
     show_section();
 }
@@ -659,7 +683,10 @@ static void do_copy(int all)
     {
         if (G.cursec < 0)
             return;
-        gi_view_section(G.snap, G.cursec, tb_row, &t);
+        if (G.cursec == GI_SEC_CARD)
+            gi_view_card(G.snap, G.curcard, tb_row, &t);
+        else
+            gi_view_section(G.snap, G.cursec, tb_row, &t);
         text = t.p;
         len = t.len;
     }
@@ -669,6 +696,60 @@ static void do_copy(int all)
     else
         set_status("Nothing was copied: the clipboard could not be written.");
     free(text);
+}
+
+/* The selected row, as "label: value" */
+static void copy_row(void)
+{
+    struct lrow *r = NULL;
+    char buf[1100];
+    DoMethod(G.rows, MUIM_List_GetEntry, MUIV_List_GetEntry_Active, (IPTR)&r);
+    if (!r)
+    {
+        set_status("Select a row first, then copy it.");
+        return;
+    }
+    snprintf(buf, sizeof(buf), "%s%s%s", r->label ? r->label : "", (r->label && *r->label) ? ": " : "",
+             r->value ? r->value : "");
+    if (to_clipboard(buf, strlen(buf)))
+        set_status("Copied: %s", buf);
+    else
+        set_status("Nothing was copied: the clipboard could not be written.");
+}
+
+/*** Sensor updates *********************************************************/
+
+/* Read the sensors again and show them; the rest of the snapshot stays */
+static void update_sensors(int quiet)
+{
+    gj *s;
+    if (G.collecting || !G.snap || !gj_get(G.snap, "pci"))
+        return;
+    if (!(s = gi_collect_sensors()))
+    {
+        if (!quiet)
+            set_status("The sensors could not be read.");
+        return;
+    }
+    gj_put(G.snap, "sensors", s);
+    gi_analyse(G.snap);
+    if (G.cursec == GI_SEC_CARD || G.cursec == GI_SEC_SENSORS)
+    {
+        IPTR act = 0;
+        get(G.rows, MUIA_List_Active, &act);
+        show_section();
+        if ((LONG)act >= 0)
+            nnset(G.rows, MUIA_List_Active, act);
+    }
+    if (!quiet)
+    {
+        time_t now = time(NULL);
+        struct tm *tm = localtime(&now);
+        char when[16] = "";
+        if (tm)
+            strftime(when, sizeof(when), "%H:%M:%S", tm);
+        set_status("%s. Sensors read again at %s.", G.snap_origin, when);
+    }
 }
 
 /*** Incident notes **********************************************************/
@@ -1234,10 +1315,13 @@ static struct NewMenu menu[] =
     { NM_ITEM, (STRPTR)"Quit", (STRPTR)"Q", 0, 0, (APTR)ID_QUIT },
     { NM_TITLE, (STRPTR)"Report", NULL, 0, 0, NULL },
     { NM_ITEM, (STRPTR)"Collect again", (STRPTR)"R", 0, 0, (APTR)ID_COLLECT },
+    { NM_ITEM, (STRPTR)"Read sensors again", (STRPTR)"U", 0, 0, (APTR)ID_SENS_NOW },
+    { NM_ITEM, (STRPTR)"Read sensors every 2 seconds", NULL, CHECKIT | MENUTOGGLE, 0, (APTR)ID_SENS_AUTO },
     { NM_ITEM, (STRPTR)"Incident notes...", (STRPTR)"N", 0, 0, (APTR)ID_NOTES },
     { NM_ITEM, (STRPTR)"Render test...", (STRPTR)"T", 0, 0, (APTR)ID_PROBE },
     { NM_ITEM, (STRPTR)"OpenGL diagnostics...", (STRPTR)"G", 0, 0, (APTR)ID_DIAG },
     { NM_ITEM, NM_BARLABEL, NULL, 0, 0, NULL },
+    { NM_ITEM, (STRPTR)"Copy row", (STRPTR)"Y", 0, 0, (APTR)ID_COPYROW },
     { NM_ITEM, (STRPTR)"Copy section", (STRPTR)"C", 0, 0, (APTR)ID_COPY },
     { NM_ITEM, (STRPTR)"Copy whole report", NULL, 0, 0, (APTR)ID_COPYALL },
     { NM_END, NULL, NULL, 0, 0, NULL }
@@ -1266,7 +1350,7 @@ static int build(void)
         MUIA_Application_Version, (IPTR)version_tag,
         MUIA_Application_Copyright, (IPTR)"2026 Tomasz Staniak, MIT licence",
         MUIA_Application_Author, (IPTR)"Tomasz Staniak",
-        MUIA_Application_Description, (IPTR)"Graphics diagnostic reports",
+        MUIA_Application_Description, (IPTR)"Graphics card information and reports",
         MUIA_Application_Base, (IPTR)"GPUINFO",
         MUIA_Application_Menustrip, (IPTR)strip,
 
@@ -1295,7 +1379,7 @@ static int build(void)
                     Child, BalanceObject, End,
                     Child, VGroup,
                         MUIA_HorizWeight, 78,
-                        Child, (IPTR)rowlist(&G.rows),
+                        Child, (IPTR)(G.rowsView = rowlist(&G.rows)),
                         Child, (IPTR)(G.detail = TextObject,
                             TextFrame,
                             MUIA_Background, MUII_TextBack,
@@ -1447,6 +1531,9 @@ static int build(void)
     DoMethod(G.sections, MUIM_Notify, MUIA_List_Active, MUIV_EveryTime, (IPTR)G.app, 2, MUIM_Application_ReturnID,
              ID_SECTION);
     DoMethod(G.rows, MUIM_Notify, MUIA_List_Active, MUIV_EveryTime, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_ROW);
+    DoMethod(G.rowsView, MUIM_Notify, MUIA_Listview_DoubleClick, TRUE, (IPTR)G.app, 2, MUIM_Application_ReturnID,
+             ID_COPYROW);
+    G.menuAuto = (Object *)DoMethod(strip, MUIM_FindUData, ID_SENS_AUTO);
     DoMethod(G.nwin, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (IPTR)G.app, 2, MUIM_Application_ReturnID,
              ID_NOTES_CANCEL);
     DoMethod(bOk, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_NOTES_OK);
@@ -1470,7 +1557,7 @@ int gi_gui_run(const char *entry, const char *open)
 
     memset(&G, 0, sizeof(G));
     G.entry = entry;
-    G.cursec = GI_SEC_SUMMARY;
+    G.cursec = GI_SEC_CARD;
     if (!(MUIMasterBase = OpenLibrary((CONST_STRPTR)MUIMASTER_NAME, 19)))
     {
         printf("GPUInfo: muimaster.library 19 is needed for the window; use GPUInfo from a Shell for text reports.\n");
@@ -1551,6 +1638,20 @@ int gi_gui_run(const char *entry, const char *open)
             break;
         case ID_DIAG_START: diag_start(); break;
         case ID_COPYALL: do_copy(1); break;
+        case ID_COPYROW: copy_row(); break;
+        case ID_SENS_NOW: update_sensors(0); break;
+        case ID_SENS_AUTO:
+        {
+            IPTR on = 0;
+            if (G.menuAuto)
+                get(G.menuAuto, MUIA_Menuitem_Checked, &on);
+            G.sens_auto = on != 0;
+            G.sens_ticks = 0;
+            if (G.sens_auto)
+                arm_timer();
+            set_status("%s. Sensors %s.", G.snap_origin, G.sens_auto ? "are read every 2 seconds" : "are no longer updated");
+            break;
+        }
         case ID_SAVE: do_save(); break;
         case ID_OPEN: do_open(); break;
         case ID_COMPARE: do_compare(); break;
@@ -1560,8 +1661,9 @@ int gi_gui_run(const char *entry, const char *open)
         case ID_ABOUT:
             MUI_Request(G.app, G.win, 0, (CONST_STRPTR)"About GPUInfo", (CONST_STRPTR)"_OK",
                         (CONST_STRPTR)"GPUInfo " GI_VERSION " (" GI_TARGET ")\n\n"
-                        "Diagnostic reports for AROS graphics: adapters, drivers,\n"
-                        "screens, sensors, OpenGL and VirGL.\n\n"
+                        "Graphics card information and diagnostic reports for AROS:\n"
+                        "adapters, PCI Express, drivers, display modes, sensors,\n"
+                        "OpenGL and VirGL.\n\n"
                         "MIT licence. Report format " GI_SCHEMA " version 1.", NULL);
             break;
         case ID_ROW:
@@ -1582,9 +1684,11 @@ int gi_gui_run(const char *entry, const char *open)
         {
             IPTR act = 0;
             get(G.sections, MUIA_List_Active, &act);
-            if ((LONG)act >= 0 && (int)act < G.nsec && G.secmap[act] != G.cursec)
+            if ((LONG)act >= 0 && (int)act < G.nsec &&
+                (G.secmap[act] != G.cursec || G.cardmap[act] != G.curcard))
             {
                 G.cursec = G.secmap[act];
+                G.curcard = G.cardmap[act];
                 show_section();
             }
             break;
@@ -1602,7 +1706,12 @@ int gi_gui_run(const char *entry, const char *open)
             G.tpending = 0;
             poll_collect();
             poll_probe();
-            if (G.collecting || G.probing)
+            if (G.sens_auto && ++G.sens_ticks >= 8)
+            {
+                G.sens_ticks = 0;
+                update_sensors(1);
+            }
+            if (G.collecting || G.probing || G.sens_auto)
                 arm_timer();
         }
     }

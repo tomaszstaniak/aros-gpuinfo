@@ -26,6 +26,7 @@ struct gi_coll
     ULONG hidd_version;
     UWORD hidd_revision;
     int relations;                  /* hiddclass.hidd 1.3 or later */
+    int light;                      /* sensors only: no mode lists */
     char step_note[200];
     const char *step_status;
 
@@ -48,6 +49,11 @@ int gi_read_small_file(const char *path, char *buf, size_t len);
 const struct gi_objref *gi_find_ref(const struct gi_objref *refs, int n, const void *object);
 
 void gi_collect_pci(struct gi_coll *c);
+void gi_pci_details(OOP_Object *dev, gj *e);
+void gi_collect_mode_list(OOP_Object *enumerator, gj *owner, const char *source);
+int gi_collect_mode_sync(OOP_Object *enumerator, ULONG modeid, gj *timing, const char *source);
+ULONG gi_resident_version(const char *name, UWORD *revision);
+void gi_pci_upstream(OOP_Object *bridge, gj *pcie);
 void gi_collect_hw(struct gi_coll *c);
 void gi_collect_screens(struct gi_coll *c);
 void gi_collect_components(struct gi_coll *c);
