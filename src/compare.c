@@ -537,11 +537,45 @@ static void compare_environment(struct cmp *c, const gj *g, const gj *b)
     }
 }
 
-static void sensor_key(const gj *s, char *buf, size_t len)
+/* A provider's identity: maker, class, what it measures, and for several
+   identical providers their order among those with the same identity
+   (providers carry no serial number, so order is all that tells them apart) */
+static void sensor_key(const gj *list, const gj *s, char *buf, size_t len)
 {
-    const gj *mon = gj_get(s, "monitors");
-    snprintf(buf, len, "%s/%s/%s", nz(gj_get_s(s, "hardware_name"), "?"), nz(gj_get_s(s, "class"), "?"),
+    const gj *mon = gj_get(s, "monitors"), *x;
+    char base[160], other[160];
+    int nth = 0, total = 0;
+    snprintf(base, sizeof(base), "%s/%s/%s", nz(gj_get_s(s, "hardware_name"), "?"), nz(gj_get_s(s, "class"), "?"),
              (mon && mon->first) ? nz(gj_get_s(mon->first, "pci"), "?") : "unassigned");
+    for (x = list ? list->first : NULL; x; x = x->next)
+    {
+        const gj *m = gj_get(x, "monitors");
+        snprintf(other, sizeof(other), "%s/%s/%s", nz(gj_get_s(x, "hardware_name"), "?"),
+                 nz(gj_get_s(x, "class"), "?"), (m && m->first) ? nz(gj_get_s(m->first, "pci"), "?") : "unassigned");
+        if (strcmp(base, other))
+            continue;
+        if (x == s)
+            nth = total;
+        total++;
+    }
+    if (total > 1)
+        snprintf(buf, len, "%s #%d", base, nth + 1);
+    else
+        snprintf(buf, len, "%s", base);
+}
+
+static const gj *sensor_match(const gj *from, const gj *s, const gj *to)
+{
+    char k[200], ky[200];
+    const gj *y;
+    sensor_key(from, s, k, sizeof(k));
+    for (y = to ? to->first : NULL; y; y = y->next)
+    {
+        sensor_key(to, y, ky, sizeof(ky));
+        if (!strcmp(k, ky))
+            return y;
+    }
+    return NULL;
 }
 
 static void compare_sensors(struct cmp *c, const gj *g, const gj *b)
@@ -549,18 +583,9 @@ static void compare_sensors(struct cmp *c, const gj *g, const gj *b)
     const gj *og = gj_path(g, "sensors.objects"), *ob = gj_path(b, "sensors.objects"), *x, *y;
     for (x = og ? og->first : NULL; x; x = x->next)
     {
-        char kx[160], ky[160];
-        const gj *match = NULL, *e;
-        sensor_key(x, kx, sizeof(kx));
-        for (y = ob ? ob->first : NULL; y; y = y->next)
-        {
-            sensor_key(y, ky, sizeof(ky));
-            if (!strcmp(kx, ky))
-            {
-                match = y;
-                break;
-            }
-        }
+        char kx[200];
+        const gj *match = sensor_match(og, x, ob), *e;
+        sensor_key(og, x, kx, sizeof(kx));
         if (!match)
         {
             change(c, "sensors", kx, "present", "yes", "no", NULL);
@@ -589,20 +614,18 @@ static void compare_sensors(struct cmp *c, const gj *g, const gj *b)
             snprintf(label, sizeof(label), "%s maximum", nz(gj_get_s(e, "id"), "?"));
             field(c, "sensors", kx, e, f, "max", label);
         }
+        /* entries only the second report has */
+        for (e = gj_get(match, "entries") ? gj_get(match, "entries")->first : NULL; e; e = e->next)
+            if (gj_get_s(e, "id") && !find_by(gj_get(x, "entries"), "id", gj_get_s(e, "id")))
+                change(c, "sensors", kx, gj_get_s(e, "id"), "(absent)", "present", NULL);
     }
     for (y = ob ? ob->first : NULL; y; y = y->next)
-    {
-        char ky[160], kx[160];
-        int found = 0;
-        sensor_key(y, ky, sizeof(ky));
-        for (x = og ? og->first : NULL; x && !found; x = x->next)
+        if (!sensor_match(ob, y, og))
         {
-            sensor_key(x, kx, sizeof(kx));
-            found = !strcmp(kx, ky);
-        }
-        if (!found)
+            char ky[200];
+            sensor_key(ob, y, ky, sizeof(ky));
             change(c, "sensors", ky, "present", "no", "yes", NULL);
-    }
+        }
 }
 
 static void compare_warnings(struct cmp *c, const gj *g, const gj *b)

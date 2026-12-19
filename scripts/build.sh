@@ -21,7 +21,8 @@ if [ "$target" = host-tests ]; then
   # shellcheck disable=SC2086
   (cd "$repo/src" && $cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
      -I. $portable ../tests/host/test_host.c -o "$out/test_host")
-  "$out/test_host" "$repo/tests/fixtures"
+  "$out/test_host" "$repo/tests/fixtures" || exit 1
+  python3 "$repo/scripts/specdb.py" check "$repo/packaging/Data/gpu-specs.txt"
   exit $?
 fi
 
@@ -57,6 +58,12 @@ app="main.c collect.c collect_hw.c collect_pcie.c collect_modes.c collect_screen
 # shellcheck disable=SC2086
 (cd "$repo/src" && "$cc" --sysroot="$sdk" $flags $pmap $defs $inc -I. probe/probe.c json.c \
    -o "$out/GPUInfoProbe" -lGL -lcybergraphics) >> "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
+# A telemetry provider for test machines; not packaged (ABIv1: relations)
+if [ "$abi" = v1 ]; then
+  # shellcheck disable=SC2086
+  (cd "$repo/tests/sensors" && "$cc" --sysroot="$sdk" $flags $pmap testsensors.c \
+     -o "$out/GPUInfoTestSensors") >> "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
+fi
 
 strip=${cc%gcc}strip
 "$strip" --strip-debug "$out/GPUInfo" "$out/GPUInfoProbe"

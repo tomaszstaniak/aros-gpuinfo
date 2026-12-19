@@ -714,10 +714,14 @@ static void check_memory(const gj *drv, gj *w)
         gj_set_int(v, "addressable_total", at);
         gi_format_bytes(a, sizeof(a), at);
         gi_format_bytes(b, sizeof(b), total);
-        gi_warning(w, "GFX_MEMORY_ADDRESSABLE_ABOVE_TOTAL", "info", id, v,
-                   "%s reports %s of addressable memory and %s of video memory. Drivers fill the addressable "
-                   "value differently (nvgfx gives the size of the GPU's system memory window), so it is not "
-                   "video memory.", name, a, b);
+        if (!strncmp(name, "nvgfx", 5))
+            gi_warning(w, "GFX_MEMORY_ADDRESSABLE_ABOVE_TOTAL", "info", id, v,
+                       "%s reports %s of addressable memory and %s of video memory. nvgfx gives the size of the "
+                       "GPU's system memory window as addressable memory, so it is not video memory.", name, a, b);
+        else
+            gi_warning(w, "GFX_MEMORY_ADDRESSABLE_ABOVE_TOTAL", "info", id, v,
+                       "%s reports %s of addressable memory and %s of video memory. Drivers fill the addressable "
+                       "value differently, so it need not be video memory.", name, a, b);
     }
     if (hat && haf && af > at)
     {

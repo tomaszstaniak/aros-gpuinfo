@@ -185,6 +185,8 @@ void gi_adapter_title(const gj *report, int index, char *buf, size_t len);
 int gi_save_file(const char *path, const char *data, size_t len, char *err, size_t errlen);
 char *gi_load_file(const char *path, size_t max, size_t *len, char *err, size_t errlen);
 gj *gi_load_report(const char *path, char *err, size_t errlen);
+#define GI_SENSORS_SCHEMA "gpuinfo-sensors"
+gj *gi_load_sensors(const char *path, char *err, size_t errlen);   /* the "sensors" object of GPUInfo SENSORS */
 
 /* Byte count as "1536 KiB" style text */
 void gi_format_bytes(char *buf, size_t len, long long bytes);

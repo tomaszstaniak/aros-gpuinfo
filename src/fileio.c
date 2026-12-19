@@ -139,6 +139,28 @@ char *gi_load_file(const char *path, size_t max, size_t *len, char *err, size_t 
     return buf;
 }
 
+/* The output of GPUInfo SENSORS: {"schema": "gpuinfo-sensors", "sensors": {...}} */
+gj *gi_load_sensors(const char *path, char *err, size_t errlen)
+{
+    size_t len;
+    char perr[120];
+    char *text = gi_load_file(path, 4u * 1024 * 1024, &len, err, errlen);
+    gj *r, *s;
+    if (!text)
+        return NULL;
+    r = gj_parse(text, len, perr, sizeof(perr));
+    free(text);
+    if (!r || !gj_get_s(r, "schema") || strcmp(gj_get_s(r, "schema"), GI_SENSORS_SCHEMA) || !gj_get(r, "sensors"))
+    {
+        snprintf(err, errlen, "%s is not a GPUInfo sensor reading%s%s", path, r ? "" : ": ", r ? "" : perr);
+        gj_free(r);
+        return NULL;
+    }
+    s = gj_clone(gj_get(r, "sensors"));
+    gj_free(r);
+    return s;
+}
+
 gj *gi_load_report(const char *path, char *err, size_t errlen)
 {
     size_t len;

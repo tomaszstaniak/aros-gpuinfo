@@ -316,6 +316,31 @@ static void check_sensors(const gj *r, gj *w)
             warn(w, "SENSOR_ENTRY_UNANSWERED", "info", gj_get_s(s, "id"),
                  "%s: %d of its entries did not answer.", sname, unanswered);
     }
+    /* Identical providers: no serial number tells them apart, only order */
+    for (s = objs ? objs->first : NULL; s; s = s->next)
+    {
+        const gj *x, *m = gj_get(s, "monitors");
+        const char *hn = nz(gj_get_s(s, "hardware_name"), "?"), *cl = nz(gj_get_s(s, "class"), "?");
+        const char *pci = (m && m->first) ? nz(gj_get_s(m->first, "pci"), "") : "";
+        int same = 0, earlier = 0;
+        if (is_counter_provider(s))
+            continue;
+        for (x = objs->first; x; x = x->next)
+        {
+            const gj *mx = gj_get(x, "monitors");
+            if (strcmp(hn, nz(gj_get_s(x, "hardware_name"), "?")) || strcmp(cl, nz(gj_get_s(x, "class"), "?")) ||
+                strcmp(pci, (mx && mx->first) ? nz(gj_get_s(mx->first, "pci"), "") : ""))
+                continue;
+            same++;
+            if (x == s && same > 1)
+                earlier = 1;
+        }
+        if (same > 1 && !earlier)
+            warn(w, "IDENTICAL_SENSOR_PROVIDERS", "info", gj_get_s(s, "id"),
+                 "%d sensor objects of %s %s. They carry no serial number, so they are told apart only by "
+                 "their order, which can change between boots.", same, hn,
+                 *pci ? "declare the same device" : "declare no device");
+    }
     if (unassigned)
         warn(w, "SENSOR_UNASSIGNED", "info", NULL,
              "%d sensor object%s declare%s no device %s measure%s (for example ACPI zones of the board); they "

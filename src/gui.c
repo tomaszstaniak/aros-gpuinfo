@@ -76,7 +76,12 @@ static struct
     gj *snap;               /* the snapshot shown; never NULL after start */
     char snap_origin[360];  /* "Collected 17:20:43" or "Opened RAM:x.json" */
     int secmap[MAX_ENTRIES], cardmap[MAX_ENTRIES], nsec, cursec, curcard;
-    int sens_auto, sens_ticks, sens_period;  /* period in 250 ms ticks; 8 = 2 s */
+    int sens_auto, sens_ticks;
+    /* sensor reading in another process */
+    int sens_pending, sens_quiet;
+    long sens_start;
+    unsigned long sens_serial;
+    char sjson[64], sdone[64];
     Object *menuAuto;
     int snap_local;         /* 1: collected on this computer; 0: opened from a file, kept as it was */
     struct gi_incident incident;
@@ -727,42 +732,9 @@ static void copy_row(void)
 
 /*** Sensor updates *********************************************************/
 
-/* Read the sensors again and show them; the rest of the snapshot stays */
-static void update_sensors(int quiet)
+/* Put newly read sensors into the snapshot shown; the rest stays */
+static void apply_sensors(gj *s, int quiet)
 {
-    gj *s;
-    long t0, took;
-    if (G.collecting || !G.snap || !gj_get(G.snap, "pci"))
-        return;
-    if (!G.snap_local)
-    {
-        if (!quiet)
-            set_status("The report shown was opened from a file, so its sensors stay as saved. "
-                       "Collect a new snapshot to read this computer's sensors.");
-        return;
-    }
-    t0 = gi_now_ms();
-    s = gi_collect_sensors();
-    took = gi_now_ms() - t0;
-    if (!s)
-    {
-        if (!quiet)
-            set_status("The sensors could not be read.");
-        return;
-    }
-    /* The window waits while the drivers answer: with a slow provider the
-       reading is spaced out so the window stays usable at least 90% of the
-       time. The menu is not changed: Zune rebuilds the whole menu strip for
-       that. */
-    if (G.sens_auto && took > 200)
-    {
-        int period = (int)(took * 10 / 250);
-        if (period > G.sens_period)
-        {
-            G.sens_period = period;
-            quiet = 0;
-        }
-    }
     gj_put(G.snap, "sensors", s);
     gi_analyse(G.snap);
     if (G.cursec == GI_SEC_CARD || G.cursec == GI_SEC_SENSORS)
@@ -775,16 +747,109 @@ static void update_sensors(int quiet)
     }
     if (!quiet)
     {
-        time_t now = time(NULL);
-        struct tm *tm = localtime(&now);
-        char when[16] = "";
-        if (tm)
-            strftime(when, sizeof(when), "%H:%M:%S", tm);
-        if (G.sens_auto && G.sens_period > 8)
-            set_status("%s. Sensors read again at %s. Reading them took %ld ms and the window waits for it, so they "
-                       "are now read every %d s.", G.snap_origin, when, took, (G.sens_period + 3) / 4);
+        const char *at = gj_sval(gj_get(s, "read_at"));
+        long long took = -1;
+        gj_get_i(s, "read_duration_ms", &took);
+        if (at && strlen(at) > 11)
+            at += 11;   /* the time of day */
+        if (took >= 0)
+            set_status("%s. Sensors read again at %s (the drivers took %lld ms).", G.snap_origin, at ? at : "?",
+                       took);
         else
-            set_status("%s. Sensors read again at %s.", G.snap_origin, when);
+            set_status("%s. Sensors read again at %s.", G.snap_origin, at ? at : "?");
+    }
+}
+
+/* Read the sensors again in a process of its own: the window keeps
+   working while the drivers answer, however long they take. A reading
+   still running is not started twice. */
+static void update_sensors(int quiet)
+{
+    char prog[300], cmd[700];
+    BPTR in, out;
+    if (G.collecting || !G.snap || !gj_get(G.snap, "pci"))
+        return;
+    if (!G.snap_local)
+    {
+        if (!quiet)
+            set_status("The report shown was opened from a file, so its sensors stay as saved. "
+                       "Collect a new snapshot to read this computer's sensors.");
+        return;
+    }
+    if (G.sens_pending)
+    {
+        if (!quiet)
+            set_status("The sensors are still being read (for %ld s now).", (gi_now_ms() - G.sens_start) / 1000);
+        return;
+    }
+    if (!program_path(prog, sizeof(prog)))
+    {
+        gj *s = gi_collect_sensors();   /* no program file to start: read here */
+        if (s)
+            apply_sensors(s, quiet);
+        else if (!quiet)
+            set_status("The sensors could not be read.");
+        return;
+    }
+    G.sens_serial++;
+    snprintf(G.sjson, sizeof(G.sjson), "T:GPUInfo-sens-%08lx-%lu.json", (unsigned long)(IPTR)FindTask(NULL),
+             G.sens_serial);
+    snprintf(G.sdone, sizeof(G.sdone), "T:GPUInfo-sens-%08lx-%lu.done", (unsigned long)(IPTR)FindTask(NULL),
+             G.sens_serial);
+    DeleteFile((CONST_STRPTR)G.sjson);
+    DeleteFile((CONST_STRPTR)G.sdone);
+    snprintf(cmd, sizeof(cmd), "\"%s\" SENSORS QUIET REPORT=\"%s\" DONEFILE=\"%s\"", prog, G.sjson, G.sdone);
+    in = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE);
+    out = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
+    if (SystemTags((CONST_STRPTR)cmd, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out, SYS_Asynch, TRUE,
+                   NP_StackSize, 262144, TAG_DONE) == -1)
+    {
+        if (in)
+            Close(in);
+        if (out)
+            Close(out);
+        if (!quiet)
+            set_status("The sensor reading could not be started.");
+        return;
+    }
+    G.sens_pending = 1;
+    G.sens_quiet = quiet;
+    G.sens_start = gi_now_ms();
+    arm_timer();
+}
+
+static void poll_sensors(void)
+{
+    char err[300];
+    const char *at;
+    BPTR l;
+    gj *s;
+    if (!G.sens_pending)
+        return;
+    if (!(l = Lock((CONST_STRPTR)G.sdone, SHARED_LOCK)))
+    {
+        /* a provider that never answers: stop waiting, keep the values shown */
+        if (gi_now_ms() - G.sens_start > 20000)
+        {
+            G.sens_pending = 0;
+            at = gj_sval(gj_path(G.snap, "sensors.read_at"));
+            set_status("Reading the sensors did not finish within 20 s; the values shown were read %s. A sensor "
+                       "driver may be hanging.", at ? at : "with the snapshot");
+        }
+        return;
+    }
+    UnLock(l);
+    G.sens_pending = 0;
+    DeleteFile((CONST_STRPTR)G.sdone);
+    s = gi_load_sensors(G.sjson, err, sizeof(err));
+    DeleteFile((CONST_STRPTR)G.sjson);
+    if (s && G.snap_local)
+        apply_sensors(s, G.sens_quiet);
+    else
+    {
+        if (!s && !G.sens_quiet)
+            set_status("The sensors could not be read: %s.", err);
+        gj_free(s);
     }
 }
 
@@ -1599,7 +1664,6 @@ int gi_gui_run(const char *entry, const char *open)
 
     memset(&G, 0, sizeof(G));
     G.entry = entry;
-    G.sens_period = 8;
     G.cursec = GI_SEC_CARD;
     if (!(MUIMasterBase = OpenLibrary((CONST_STRPTR)MUIMASTER_NAME, 19)))
     {
@@ -1690,7 +1754,6 @@ int gi_gui_run(const char *entry, const char *open)
                 get(G.menuAuto, MUIA_Menuitem_Checked, &on);
             G.sens_auto = on != 0;
             G.sens_ticks = 0;
-            G.sens_period = 8;
             if (G.sens_auto)
                 arm_timer();
             set_status("%s. Sensors %s.", G.snap_origin, !G.snap_local ? "are not read for an opened report" :
@@ -1751,12 +1814,13 @@ int gi_gui_run(const char *entry, const char *open)
             G.tpending = 0;
             poll_collect();
             poll_probe();
-            if (G.sens_auto && ++G.sens_ticks >= G.sens_period)
+            poll_sensors();
+            if (G.sens_auto && ++G.sens_ticks >= 8)
             {
                 G.sens_ticks = 0;
                 update_sensors(1);
             }
-            if (G.collecting || G.probing || G.sens_auto)
+            if (G.collecting || G.probing || G.sens_auto || G.sens_pending)
                 arm_timer();
         }
     }
@@ -1765,6 +1829,12 @@ int gi_gui_run(const char *entry, const char *open)
 out:
     if (G.probing && G.snap)
         finish_probe(1);
+    if (G.sens_pending)
+    {
+        /* the reading process ends by itself; its files go with T: */
+        DeleteFile((CONST_STRPTR)G.sjson);
+        DeleteFile((CONST_STRPTR)G.sdone);
+    }
     if (G.tpending)
     {
         AbortIO((struct IORequest *)G.treq);

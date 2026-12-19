@@ -9,6 +9,8 @@
 #include "gpuinfo.h"
 
 #include <intuition/monitorclass.h>
+#include <devices/timer.h>
+#include <proto/exec.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -35,8 +37,50 @@ static OOP_Object *measured_disp[16];
 static int nmeasured;
 static int private_in_front;    /* a private screen, not inspected, lies in front */
 
-/* Wait until the frame counter moves; busy, at most limit_ms */
-static int wait_frame_edge(OOP_Object *disp, IPTR *count, long *when, long limit_ms)
+/* A 1 ms sleep between looks at the frame counter, so finding a frame's
+   edge costs no processor time */
+struct pause
+{
+    struct MsgPort *port;
+    struct timerequest *req;
+};
+
+static int pause_open(struct pause *p)
+{
+    memset(p, 0, sizeof(*p));
+    if (!(p->port = CreateMsgPort()))
+        return 0;
+    if (!(p->req = (struct timerequest *)CreateIORequest(p->port, sizeof(struct timerequest))) ||
+        OpenDevice((CONST_STRPTR)TIMERNAME, UNIT_MICROHZ, (struct IORequest *)p->req, 0))
+    {
+        if (p->req)
+            DeleteIORequest((struct IORequest *)p->req);
+        DeleteMsgPort(p->port);
+        memset(p, 0, sizeof(*p));
+        return 0;
+    }
+    return 1;
+}
+
+static void pause_close(struct pause *p)
+{
+    if (!p->req)
+        return;
+    CloseDevice((struct IORequest *)p->req);
+    DeleteIORequest((struct IORequest *)p->req);
+    DeleteMsgPort(p->port);
+}
+
+static void pause_1ms(struct pause *p)
+{
+    p->req->tr_node.io_Command = TR_ADDREQUEST;
+    p->req->tr_time.tv_secs = 0;
+    p->req->tr_time.tv_micro = 1000;
+    DoIO((struct IORequest *)p->req);
+}
+
+/* Wait until the frame counter moves, at most limit_ms */
+static int wait_frame_edge(struct pause *p, OOP_Object *disp, IPTR *count, long *when, long limit_ms)
 {
     IPTR start = *count, v = 0;
     long t0 = gi_now_ms(), t;
@@ -50,6 +94,7 @@ static int wait_frame_edge(OOP_Object *disp, IPTR *count, long *when, long limit
             *when = t;
             return 1;
         }
+        pause_1ms(p);
     } while (t - t0 < limit_ms);
     return 0;
 }
@@ -59,29 +104,34 @@ static int wait_frame_edge(OOP_Object *disp, IPTR *count, long *when, long limit
    that the error is the clock's, not a whole frame. Independent of the
    mode figures. Drivers that do not count return 0, and nothing is
    measured. */
-static void measure_vblank(OOP_Object *disp, gj *timing)
+static void measure_vblank(OOP_Object *disp, gj *timing, const char *driver)
 {
     IPTR a = 0, b = 0;
     long t0, t1;
-    int aligned;
+    int aligned = 0;
     long long rate;
     gj *m;
+    struct pause p;
     OOP_GetAttr(disp, aHidd_Display_VBlankCount, &a);
     if (!a)
     {
-        gj_set(timing, "measured", gi_meas_none("unavailable", "the driver does not count frames, or counting is "
-                                                "off (nvgfx switches it off with NOUVEAU_VBLANK=0 or after a wait "
-                                                "for a frame failed)", NULL));
+        gj_set(timing, "measured", gi_meas_none("unavailable", (driver && !strncmp(driver, "nvgfx", 5)) ?
+                                                "nvgfx counts no frames: counting is off with NOUVEAU_VBLANK=0 "
+                                                "or after a wait for a frame failed" :
+                                                "the driver does not count frames", NULL));
         return;
     }
-    /* frames are at most 50 ms apart above 20 Hz */
-    aligned = wait_frame_edge(disp, &a, &t0, 60);
+    /* frames are at most 50 ms apart above 20 Hz; without a timer the
+       interval is not aligned to frames (one frame of error) */
+    if (pause_open(&p))
+        aligned = wait_frame_edge(&p, disp, &a, &t0, 60);
     if (!aligned)
         t0 = gi_now_ms();
     Delay(50);
     OOP_GetAttr(disp, aHidd_Display_VBlankCount, &b);
     if (aligned)
-        aligned = wait_frame_edge(disp, &b, &t1, 60);
+        aligned = wait_frame_edge(&p, disp, &b, &t1, 60);
+    pause_close(&p);
     if (!aligned)
     {
         OOP_GetAttr(disp, aHidd_Display_VBlankCount, &b);
@@ -106,7 +156,7 @@ static void measure_vblank(OOP_Object *disp, gj *timing)
     }
 }
 
-static void measure_once(OOP_Object *disp, gj *timing, int front)
+static void measure_once(OOP_Object *disp, gj *timing, int front, const char *driver)
 {
     int i;
     for (i = 0; i < nmeasured; i++)
@@ -118,7 +168,7 @@ static void measure_once(OOP_Object *disp, gj *timing, int front)
         }
     if (nmeasured < 16)
         measured_disp[nmeasured++] = disp;
-    measure_vblank(disp, timing);
+    measure_vblank(disp, timing, driver);
     /* the count belongs to whatever the display shows; a private screen in
        front may be that, so this screen's mode is not compared with it */
     if (!front && private_in_front && gj_get(timing, "measured"))
@@ -217,7 +267,12 @@ static void add_screen(struct gi_coll *c, gj *list, struct scr_info *si, int fro
             if (modeid != (ULONG)INVALID_ID && gj_get(e, "timing"))
             {
                 gi_collect_mode_sync(dm, modeid, gj_get(e, "timing"), "display mode enumerator (GetMode)");
-                measure_once(disp, gj_get(e, "timing"), front);
+                {
+                    IPTR gn = 0;
+                    if (gfx)
+                        OOP_GetAttr(gfx, aHidd_Name, &gn);
+                    measure_once(disp, gj_get(e, "timing"), front, (const char *)gn);
+                }
             }
         }
 #else

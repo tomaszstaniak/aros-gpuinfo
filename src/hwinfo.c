@@ -128,14 +128,15 @@ int gi_name_refresh_hz(const char *name)
 }
 
 /* How far a refresh rate counted over interval_ms can be off: one frame
-   when the start and end were not on frame edges, otherwise the clock's
-   millisecond at each end. Millihertz. */
+   when the start and end were not on frame edges, otherwise two
+   milliseconds at each end (the counter is looked at every millisecond).
+   Millihertz. */
 long long gi_measure_tolerance_mhz(long long rate_mhz, long long interval_ms, int edge_aligned)
 {
     if (interval_ms <= 0)
         return 0;
     if (edge_aligned)
-        return (rate_mhz * 2 + interval_ms - 1) / interval_ms + 1;
+        return (rate_mhz * 4 + interval_ms - 1) / interval_ms + 1;
     return (1000000LL + interval_ms - 1) / interval_ms;
 }
 

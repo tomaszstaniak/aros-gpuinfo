@@ -855,6 +855,18 @@ static void test_specdb(void)
             CHECK(g && !strcmp(gj_get_s(gj_get(g, "fields"), "chip"), "GM204") && gj_get(g, "sources")->count >= 1,
                   "shipped data: GTX 980 with sources");
             gj_free(g);
+            g = gi_specdb_lookup(text, 0x10de, 0x1b80, 0x10de, 0x119e);
+            CHECK(g && !strcmp(nz_s(gj_path(g, "fields.name")), "GeForce GTX 1080") &&
+                  !strcmp(nz_s(gj_path(g, "fields.memory_bandwidth")), "320 GB/s"), "shipped data: GTX 1080");
+            gj_free(g);
+            g = gi_specdb_lookup(text, 0x1af4, 0x1050, 0x1af4, 0x1100);
+            CHECK(g && strstr(nz_s(gj_path(g, "fields.kind")), "paravirtual") && !gj_path(g, "fields.memory_size_mib"),
+                  "shipped data: virtio GPU, no memory size");
+            gj_free(g);
+            g = gi_specdb_lookup(text, 0x1002, 0x67df, 0x1002, 0x0b37);
+            CHECK(g && strstr(nz_s(gj_path(g, "fields.name")), "580") && !gj_path(g, "fields.memory_size_mib"),
+                  "shipped data: a shared AMD ID gives names only");
+            gj_free(g);
             free(text);
         }
     }
@@ -1228,8 +1240,8 @@ static void test_review_cases(void)
     CHECK(strstr(buf, "no flags set") && !strstr(buf, "-hsync"), "flags 0 not shown as negative polarity");
 
     /* Edge-aligned measurement error over 1 s at 60 Hz: about 0.12 Hz */
-    CHECK(gi_measure_tolerance_mhz(60000, 1000, 1) <= 130 && gi_measure_tolerance_mhz(60000, 500, 0) == 2000,
-          "measurement error: aligned 0.12 Hz, unaligned one frame");
+    CHECK(gi_measure_tolerance_mhz(60000, 1000, 1) <= 250 && gi_measure_tolerance_mhz(60000, 500, 0) == 2000,
+          "measurement error: aligned 0.24 Hz, unaligned one frame");
 
     /* BARs compared in both directions */
     a = mk("{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"pci\": {\"display_controllers\": [{\"address\": "
@@ -1276,6 +1288,57 @@ static void test_review_cases(void)
     gj_free(r);
 }
 
+static void test_sensor_providers(void)
+{
+    gj *a, *b, *c;
+    const gj *x;
+    int ab = 0, ba = 0, n;
+    const char *one = "{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"sensors\": {\"status\": \"ok\", \"objects\": ["
+        "{\"id\": \"sensor:0\", \"hardware_name\": \"GM204\", \"class\": \"hidd.telemetry\", \"association\": \"relation\", "
+        "\"monitors\": [{\"pci\": \"01:00.0\"}], \"entries\": [{\"id\": \"Core\", \"kind\": \"reading\", \"unit\": \"celsius\", "
+        "\"value\": 40, \"max\": 100}%s]}]}}";
+    char buf[1200];
+    snprintf(buf, sizeof(buf), one, "");
+    a = mk(buf);
+    snprintf(buf, sizeof(buf), one, ", {\"id\": \"Fan\", \"kind\": \"reading\", \"unit\": \"rpm\", \"value\": 900, \"max\": 3000}");
+    b = mk(buf);
+    c = gi_compare(a, b);
+    for (x = gj_get(c, "changes") ? gj_get(c, "changes")->first : NULL; x; x = x->next)
+        ab += gj_get_s(x, "field") && !strcmp(gj_get_s(x, "field"), "Fan");
+    gj_free(c);
+    c = gi_compare(b, a);
+    for (x = gj_get(c, "changes") ? gj_get(c, "changes")->first : NULL; x; x = x->next)
+        ba += gj_get_s(x, "field") && !strcmp(gj_get_s(x, "field"), "Fan");
+    gj_free(c);
+    CHECK(ab == 1 && ba == 1, "an added sensor entry is found in both directions");
+    gj_free(a);
+    gj_free(b);
+
+    /* Two identical unassigned providers: told apart by order, reported once */
+    a = mk("{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"sensors\": {\"status\": \"ok\", \"objects\": ["
+           "{\"id\": \"sensor:0\", \"hardware_name\": \"ACPI zone\", \"class\": \"hidd.telemetry\", \"association\": \"none\", "
+           "\"entries\": [{\"id\": \"Temp\", \"kind\": \"reading\", \"unit\": \"celsius\", \"value\": 30, \"max\": 90}]},"
+           "{\"id\": \"sensor:1\", \"hardware_name\": \"ACPI zone\", \"class\": \"hidd.telemetry\", \"association\": \"none\", "
+           "\"entries\": [{\"id\": \"Temp\", \"kind\": \"reading\", \"unit\": \"celsius\", \"value\": 31, \"max\": 95}]}]}}");
+    CHECK(count_warning(a, "IDENTICAL_SENSOR_PROVIDERS") == 1, "identical providers reported once");
+    b = mk("{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"sensors\": {\"status\": \"ok\", \"objects\": ["
+           "{\"id\": \"sensor:0\", \"hardware_name\": \"ACPI zone\", \"class\": \"hidd.telemetry\", \"association\": \"none\", "
+           "\"entries\": [{\"id\": \"Temp\", \"kind\": \"reading\", \"unit\": \"celsius\", \"value\": 30, \"max\": 90}]},"
+           "{\"id\": \"sensor:1\", \"hardware_name\": \"ACPI zone\", \"class\": \"hidd.telemetry\", \"association\": \"none\", "
+           "\"entries\": [{\"id\": \"Temp\", \"kind\": \"reading\", \"unit\": \"celsius\", \"value\": 31, \"max\": 80}]}]}}");
+    c = gi_compare(a, b);
+    for (n = 0, x = gj_get(c, "changes") ? gj_get(c, "changes")->first : NULL; x; x = x->next)
+        if (gj_get_s(x, "group") && !strcmp(gj_get_s(x, "group"), "sensors"))
+        {
+            n++;
+            CHECK(strstr(gj_get_s(x, "subject"), "#2") != NULL, "the second provider's limit change is on #2");
+        }
+    CHECK(n == 1, "identical providers paired by order: one change, no false absence");
+    gj_free(c);
+    gj_free(a);
+    gj_free(b);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "tests/fixtures";
@@ -1298,6 +1361,7 @@ int main(int argc, char **argv)
     test_tester_20261214();
     test_config_bounds();
     test_review_cases();
+    test_sensor_providers();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

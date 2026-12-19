@@ -45,13 +45,13 @@ enum
 {
     A_JSON, A_REPORT, A_APP, A_APPVERSION, A_SYMPTOM, A_STEPS, A_WINDOW, A_FULLSCREEN,
     A_PROBE, A_PROBETIMEOUT, A_SCANOUT, A_ALLMODES, A_START, A_ARGS, A_COMPARE, A_WITH, A_OPEN, A_GUI, A_QUIET,
-    A_ENTRY, A_DONEFILE, A_CARD, A_COUNT
+    A_ENTRY, A_DONEFILE, A_CARD, A_SENSORS, A_COUNT
 };
 
 static const char template_[] =
     "JSON/S,REPORT/K,APP=APPLICATION/K,APPVERSION/K,SYMPTOM/K,STEPS/K,WINDOW/S,FULLSCREEN/S,"
     "PROBE/S,PROBETIMEOUT/K/N,SCANOUT/K,ALLMODES/S,START/K,ARGS/K,COMPARE/K,WITH/K,OPEN/K,GUI/S,QUIET/S,ENTRY/K,"
-    "DONEFILE/K,CARD/S";
+    "DONEFILE/K,CARD/S,SENSORS/S";
 
 static void fill_incident(struct gi_incident *inc, IPTR *a)
 {
@@ -66,6 +66,36 @@ static void fill_incident(struct gi_incident *inc, IPTR *a)
         strcpy(inc->presentation, "window");
     else if (a[A_FULLSCREEN])
         strcpy(inc->presentation, "fullscreen");
+}
+
+static int emit(const char *text, size_t len, const char *path, int quiet);
+
+/* Only the sensors, as {"sensors": {...}}: the window reads them this way
+   in a process of its own, so a slow provider never stops the window */
+static int run_sensors(IPTR *a)
+{
+    gj *r = gj_obj(), *s = gi_collect_sensors();
+    char *text;
+    size_t len = 0;
+    int rc;
+    if (!s)
+    {
+        gj_free(r);
+        if (!a[A_QUIET])
+            fprintf(stderr, "GPUInfo: the sensors could not be read\n");
+        return RETURN_ERROR;
+    }
+    gj_set_str(r, "schema", GI_SENSORS_SCHEMA);
+    gj_set_int(r, "schema_version", 1);
+    gj_set_str(r, "tool_version", GI_VERSION);
+    gj_put(r, "sensors", s);
+    text = gj_to_string(r, 2, &len);
+    gj_free(r);
+    if (!text)
+        return RETURN_FAIL;
+    rc = emit(text, len, (const char *)a[A_REPORT], a[A_QUIET] != 0) ? RETURN_OK : RETURN_ERROR;
+    free(text);
+    return rc;
 }
 
 static int emit(const char *text, size_t len, const char *path, int quiet)
@@ -282,6 +312,8 @@ int main(int argc, char **argv)
             fprintf(stderr, "GPUInfo: SCANOUT goes with PROBE or START\n");
             rc = RETURN_ERROR;
         }
+        else if (a[A_SENSORS])
+            rc = run_sensors(a);
         else if (a[A_START])
             rc = run_start(a, mode);
         else if (a[A_COMPARE])

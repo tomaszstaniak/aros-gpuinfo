@@ -29,6 +29,19 @@ buffers) and off, shows the results side by side with what they mean, and
 starts a chosen program with one of those settings. The setting is made for
 that one process only; ENV: and ENVARC: stay as they are.
 
+## Download
+
+Archives are on the [releases page](https://github.com/tomaszstaniak/aros-gpuinfo/releases):
+
+- `GPUInfo-<version>-r<N>-aros-x86_64-abiv1-pc.zip` for AROS x86_64 ABIv1
+  (mainline nightlies of 2026-11-24 or later),
+- `GPUInfo-<version>-r<N>-aros-x86_64-abiv11-pc.zip` for AROS x86_64 ABIv11
+  distributions.
+
+Unpack the archive anywhere; the `GPUInfo` drawer holds the program, its
+render test, the reference data and a ReadMe. Nothing is installed into the
+system.
+
 ## Use
 
 From Workbench, double-click GPUInfo. The window opens on the graphics
@@ -44,6 +57,7 @@ From a Shell:
 GPUInfo                                text report
 GPUInfo CARD                           graphics cards and warnings only
 GPUInfo JSON REPORT=RAM:gpu.json       JSON report to a file
+GPUInfo SENSORS REPORT=RAM:s.json      the sensors only
 GPUInfo APP=Program SYMPTOM="what is wrong" STEPS="how" WINDOW
 GPUInfo PROBE JSON REPORT=RAM:gpu.json passive report saved, then the render test
 GPUInfo ALLMODES REPORT=RAM:gpu.txt    render test in the current settings, then scan-out 3, 2, off

@@ -1,5 +1,5 @@
 # GPUInfo reference specifications
-# version 2026-12-14
+# version 2026-12-19
 #
 # Reference data, not measurements. GPUInfo shows these fields marked as
 # "reference" next to what the driver reports. A record starts with the
@@ -11,7 +11,9 @@
 #
 # Fields: name, chip, family, memory_size_mib, memory_type,
 # memory_bus_width, memory_bandwidth, shader_units, base_clock,
-# boost_clock, memory_clock, board_power.
+# boost_clock, memory_clock, board_power, kind. Every record has at least
+# one source line with the address of the page the values come from.
+# scripts/specdb.py check (in the source repository) checks the file.
 
 [10de:13c0]
 name: GeForce GTX 980
@@ -24,8 +26,8 @@ memory_size_mib: 4096
 memory_type: GDDR5
 memory_bus_width: 256 bit
 memory_bandwidth: 224 GB/s
-source: NVIDIA GeForce GTX 980 specifications page (nvidia.com), retrieved 2026-12-14
-source: NVIDIA developer blog "Maxwell: The Most Advanced CUDA GPU Ever Made" (clocks), retrieved 2026-12-14
+source: https://www.nvidia.com/zh-tw/geforce/graphics-cards/geforce-gtx-980/specifications/ (NVIDIA GeForce GTX 980 specifications), retrieved 2026-12-14
+source: https://developer.nvidia.com/blog/maxwell-most-advanced-cuda-gpu-ever-made/ (NVIDIA developer blog, clocks), retrieved 2026-12-14
 
 [10de:13ba]
 name: Quadro K2200
@@ -36,4 +38,534 @@ memory_size_mib: 4096
 memory_type: GDDR5
 memory_bus_width: 128 bit
 memory_bandwidth: 80 GB/s
-source: NVIDIA Quadro K2200 data sheet (75509_DS_NV_Quadro_K2200_US), retrieved 2026-12-14
+source: https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/documents/75509_DS_NV_Quadro_K2200_US_NV_HR.pdf (NVIDIA Quadro K2200 data sheet), retrieved 2026-12-14
+
+# Emulated and paravirtual display devices. The amount of video memory is
+# set by the virtual machine's configuration, so no memory fields.
+
+[1234:1111]
+name: QEMU Standard VGA
+kind: emulated by QEMU (Bochs display interface)
+source: https://www.qemu.org/docs/master/specs/pci-ids.html (QEMU PCI IDs), retrieved 2026-12-19
+source: https://www.qemu.org/docs/master/specs/standard-vga.html (QEMU Standard VGA), retrieved 2026-12-19
+
+[1af4:1050]
+name: virtio GPU
+kind: paravirtual (virtio device 16; PCI device ID 0x1040 + 16)
+source: https://www.qemu.org/docs/master/specs/pci-ids.html (QEMU PCI IDs, modern virtio range), retrieved 2026-12-19
+source: https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/virtio_ids.h (VIRTIO_ID_GPU 16), retrieved 2026-12-19
+
+[1b36:0100]
+name: QXL paravirtual graphics
+kind: paravirtual (QEMU, SPICE)
+source: https://www.qemu.org/docs/master/specs/pci-ids.html (QEMU PCI IDs: "the 0100 device ID is used for the QXL video card device"), retrieved 2026-12-19
+
+[15ad:0405]
+name: VMware SVGA II
+kind: emulated (VMware, also QEMU -vga vmware)
+source: https://raw.githubusercontent.com/torvalds/linux/master/drivers/gpu/drm/vmwgfx/vmwgfx_drv.h (VMWGFX_PCI_ID_SVGA2 0x0405), retrieved 2026-12-19
+
+[80ee:beef]
+name: VirtualBox Graphics Adapter
+kind: emulated (VirtualBox)
+source: https://raw.githubusercontent.com/torvalds/linux/master/drivers/gpu/drm/vboxvideo/vbox_drv.c (PCI_DEVICE(0x80ee, 0xbeef)), retrieved 2026-12-19
+
+[1013:00b8]
+name: Cirrus Logic CL-GD5446
+kind: a real chip; QEMU emulates it (-vga cirrus), and its subsystem ID 1af4:1100 tells the emulation apart
+source: https://raw.githubusercontent.com/torvalds/linux/master/include/linux/pci_ids.h (PCI_DEVICE_ID_CIRRUS_5446 0x00b8), retrieved 2026-12-19
+source: https://www.qemu.org/docs/master/specs/pci-ids.html (1af4:1100 as the subsystem ID of hardware emulated by QEMU), retrieved 2026-12-19
+
+# NVIDIA. One record per device ID; memory size only where every board
+# with the ID has the same amount.
+
+[10de:0fc6]
+name: GeForce GTX 650
+family: Kepler
+shader_units: 384 CUDA cores
+base_clock: 1058 MHz
+memory_type: GDDR5
+memory_bus_width: 128 bit
+memory_bandwidth: 80 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-650/specifications/ (NVIDIA GTX 650 specifications page, reference design; the page has no boost clock), retrieved 2026-12-19
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-650/ (NVIDIA GTX 650 product page, names the Kepler architecture), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:11c0]
+name: GeForce GTX 660
+family: Kepler
+shader_units: 960 CUDA cores
+base_clock: 980 MHz
+boost_clock: 1033 MHz
+memory_type: GDDR5
+memory_bus_width: 192 bit
+memory_bandwidth: 144.2 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-660/specifications/ (NVIDIA GTX 660 specifications page, reference design), retrieved 2026-12-19
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-660/ (NVIDIA GTX 660 product page, names Kepler), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1189]
+name: GeForce GTX 670
+family: Kepler
+shader_units: 1344 CUDA cores
+base_clock: 915 MHz
+memory_type: GDDR5
+memory_bus_width: 256 bit
+memory_bandwidth: 192.2 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-670/specifications/ (NVIDIA GTX 670 specifications page, reference design; base clock is the value the page labels Graphics Clock), retrieved 2026-12-19
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-670/ (NVIDIA GTX 670 product page, names Kepler), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1180]
+name: GeForce GTX 680
+chip: GK104
+family: Kepler
+shader_units: 1536 CUDA cores
+base_clock: 1006 MHz
+boost_clock: 1058 MHz
+memory_type: GDDR5
+memory_bus_width: 256 bit
+memory_bandwidth: 192.2 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-680/specifications/ (NVIDIA GTX 680 specifications page, reference design), retrieved 2026-12-19
+source: https://www.nvidia.com/content/PDF/product-specifications/GeForce_GTX_680_Whitepaper_FINAL.pdf (NVIDIA GeForce GTX 680 whitepaper, names GK104 and Kepler), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1187]
+name: GeForce GTX 760
+shader_units: 1152 CUDA cores
+base_clock: 980 MHz
+boost_clock: 1033 MHz
+memory_type: GDDR5
+memory_bus_width: 256 bit
+memory_bandwidth: 192.2 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-760/specifications/ (NVIDIA GTX 760 specifications page, reference design), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1184]
+name: GeForce GTX 770
+shader_units: 1536 CUDA cores
+base_clock: 1046 MHz
+boost_clock: 1085 MHz
+memory_type: GDDR5
+memory_bus_width: 256 bit
+memory_bandwidth: 224.3 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-770/specifications/ (NVIDIA GTX 770 specifications page, reference design), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1004]
+name: GeForce GTX 780
+family: Kepler
+shader_units: 2304 CUDA cores
+base_clock: 863 MHz
+boost_clock: 900 MHz
+memory_type: GDDR5
+memory_bus_width: 384 bit
+memory_bandwidth: 288.4 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-780/specifications/ (NVIDIA GTX 780 specifications page, reference design), retrieved 2026-12-19
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-780/ (NVIDIA GTX 780 product page, titled Graphics Card with Kepler Technology), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1381]
+name: GeForce GTX 750
+family: Maxwell
+shader_units: 512 CUDA cores
+base_clock: 1020 MHz
+boost_clock: 1085 MHz
+memory_type: GDDR5
+memory_bus_width: 128 bit
+memory_bandwidth: 80 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-750/specifications/ (NVIDIA GTX 750 specifications page, reference design), retrieved 2026-12-19
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-750/ (NVIDIA GTX 750 product page, names first-generation Maxwell), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1380]
+name: GeForce GTX 750 Ti
+chip: GM107
+family: Maxwell
+shader_units: 640 CUDA cores
+base_clock: 1020 MHz
+boost_clock: 1085 MHz
+memory_type: GDDR5
+memory_bus_width: 128 bit
+memory_bandwidth: 86.4 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-750-ti/specifications/ (NVIDIA GTX 750 Ti specifications page, reference design), retrieved 2026-12-19
+source: https://international.download.nvidia.com/geforce-com/international/pdfs/GeForce-GTX-750-Ti-Whitepaper.pdf (NVIDIA GeForce GTX 750 Ti whitepaper, names GM107 and Maxwell), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1402]
+name: GeForce GTX 950
+shader_units: 768 CUDA cores
+base_clock: 1024 MHz
+boost_clock: 1188 MHz
+memory_type: GDDR5
+memory_bus_width: 128 bit
+memory_bandwidth: 105.6 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-960/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1401]
+name: GeForce GTX 960
+shader_units: 1024 CUDA cores
+base_clock: 1127 MHz
+boost_clock: 1178 MHz
+memory_type: GDDR5
+memory_bus_width: 128 bit
+memory_bandwidth: 112 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-960/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:13c2]
+name: GeForce GTX 970
+shader_units: 1664 CUDA cores
+base_clock: 1050 MHz
+boost_clock: 1178 MHz
+memory_size_mib: 4096
+memory_type: GDDR5
+memory_bus_width: 256 bit
+memory_bandwidth: 224 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-960/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19; bandwidth computed from 7.0 Gbps x 256 bit / 8
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:17c8]
+name: GeForce GTX 980 Ti
+family: Maxwell
+shader_units: 2816 CUDA cores
+base_clock: 1000 MHz
+boost_clock: 1075 MHz
+memory_size_mib: 6144
+memory_type: GDDR5
+memory_bus_width: 384 bit
+memory_bandwidth: 336 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-960/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19; bandwidth computed from 7.0 Gbps x 384 bit / 8
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1d01]
+name: GeForce GT 1030
+family: Pascal
+shader_units: 384 CUDA cores
+memory_size_mib: 2048
+memory_bus_width: 64 bit
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/gt-1030/specifications/ (NVIDIA GT 1030 specifications page; the page lists GDDR5 and DDR4 variants, so only values common to both are used), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1b80]
+name: GeForce GTX 1080
+chip: GP104
+family: Pascal
+shader_units: 2560 CUDA cores
+base_clock: 1607 MHz
+boost_clock: 1733 MHz
+memory_size_mib: 8192
+memory_type: GDDR5X
+memory_bus_width: 256 bit
+memory_bandwidth: 320 GB/s
+source: https://international.download.nvidia.com/geforce-com/international/pdfs/GeForce_GTX_1080_Whitepaper_FINAL.pdf (NVIDIA GeForce GTX 1080 whitepaper, names GP104 and Pascal), retrieved 2026-12-19
+source: https://images.nvidia.com/aem-dam/en-zz/Solutions/design-visualization/technologies/turing-architecture/NVIDIA-Turing-Architecture-Whitepaper.pdf (NVIDIA Turing architecture whitepaper, Table 4, memory size and type), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1b81]
+name: GeForce GTX 1070
+chip: GP104
+family: Pascal
+shader_units: 1920 CUDA cores
+base_clock: 1506 MHz
+boost_clock: 1683 MHz
+memory_size_mib: 8192
+memory_type: GDDR5
+memory_bus_width: 256 bit
+memory_bandwidth: 256 GB/s
+source: https://images.nvidia.com/aem-dam/en-zz/Solutions/design-visualization/technologies/turing-architecture/NVIDIA-Turing-Architecture-Whitepaper.pdf (NVIDIA Turing architecture whitepaper, Table 6, GTX 1070 (GP104), Pascal, reference clocks), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1b06]
+name: GeForce GTX 1080 Ti
+chip: GP102
+family: Pascal
+shader_units: 3584 CUDA cores
+base_clock: 1480 MHz
+boost_clock: 1582 MHz
+memory_size_mib: 11264
+memory_type: GDDR5X
+memory_bus_width: 352 bit
+memory_bandwidth: 484 GB/s
+source: https://images.nvidia.com/aem-dam/en-zz/Solutions/design-visualization/technologies/turing-architecture/NVIDIA-Turing-Architecture-Whitepaper.pdf (NVIDIA Turing architecture whitepaper, Table 1, GTX 1080 Ti (GP102), Pascal, reference clocks), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1e04]
+name: GeForce RTX 2080 Ti
+chip: TU102
+family: Turing
+shader_units: 4352 CUDA cores
+base_clock: 1350 MHz
+boost_clock: 1545 MHz
+memory_size_mib: 11264
+memory_type: GDDR6
+memory_bus_width: 352 bit
+memory_bandwidth: 616 GB/s
+source: https://images.nvidia.com/aem-dam/en-zz/Solutions/design-visualization/technologies/turing-architecture/NVIDIA-Turing-Architecture-Whitepaper.pdf (NVIDIA Turing architecture whitepaper, Table 1, reference clocks (Founders Edition boost is 1635 MHz)), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1e87]
+name: GeForce RTX 2080
+chip: TU104
+family: Turing
+shader_units: 2944 CUDA cores
+base_clock: 1515 MHz
+boost_clock: 1710 MHz
+memory_size_mib: 8192
+memory_type: GDDR6
+memory_bus_width: 256 bit
+memory_bandwidth: 448 GB/s
+source: https://images.nvidia.com/aem-dam/en-zz/Solutions/design-visualization/technologies/turing-architecture/NVIDIA-Turing-Architecture-Whitepaper.pdf (NVIDIA Turing architecture whitepaper, Table 4, reference clocks (Founders Edition boost is 1800 MHz)), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:1f02]
+name: GeForce RTX 2070
+chip: TU106
+family: Turing
+shader_units: 2304 CUDA cores
+base_clock: 1410 MHz
+boost_clock: 1620 MHz
+memory_size_mib: 8192
+memory_type: GDDR6
+memory_bus_width: 256 bit
+memory_bandwidth: 448 GB/s
+source: https://images.nvidia.com/aem-dam/en-zz/Solutions/design-visualization/technologies/turing-architecture/NVIDIA-Turing-Architecture-Whitepaper.pdf (NVIDIA Turing architecture whitepaper, Table 6, reference clocks (Founders Edition boost is 1710 MHz)), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:2507]
+name: GeForce RTX 3050
+family: Ampere
+memory_type: GDDR6
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3050/ (NVIDIA GeForce RTX 3050 page; its 8 GB and 6 GB variants differ in cores, clocks and bus width, so only common values are used), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:2503]
+name: GeForce RTX 3060
+family: Ampere
+shader_units: 3584 CUDA cores
+base_clock: 1320 MHz
+boost_clock: 1780 MHz
+memory_type: GDDR6
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3060-ti/ (NVIDIA GeForce RTX 3060 family page, RTX 3060 column given as 1.32 / 1.78 GHz; the page lists 12 GB and 8 GB variants with different bus widths, so size and bus are left out), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:2486]
+name: GeForce RTX 3060 Ti
+family: Ampere
+shader_units: 4864 CUDA cores
+base_clock: 1410 MHz
+boost_clock: 1670 MHz
+memory_size_mib: 8192
+memory_bus_width: 256 bit
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3060-ti/ (NVIDIA GeForce RTX 3060 family page, RTX 3060 Ti column given as 1.41 / 1.67 GHz; the page lists GDDR6 and GDDR6X variants, so memory type is left out), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:2484]
+name: GeForce RTX 3070
+chip: GA104
+family: Ampere
+shader_units: 5888 CUDA cores
+boost_clock: 1725 MHz
+memory_size_mib: 8192
+memory_type: GDDR6
+memory_bus_width: 256 bit
+memory_bandwidth: 448 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3070-3070ti/ (NVIDIA GeForce RTX 3070 family page, RTX 3070 column), retrieved 2026-12-19
+source: https://images.nvidia.com/aem-dam/Solutions/geforce/ampere/pdf/NVIDIA-ampere-GA102-GPU-Architecture-Whitepaper-V1.pdf (NVIDIA Ampere GA102 whitepaper, Table 8, RTX 3070 (GA104) Founders Edition boost clock, memory and bandwidth), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:2206]
+name: GeForce RTX 3080
+chip: GA102
+family: Ampere
+boost_clock: 1710 MHz
+memory_type: GDDR6X
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3080/ (NVIDIA GeForce RTX 3080 family page; the 10 GB and 12 GB variants differ in cores, base clock, size and bus, so only common values are used), retrieved 2026-12-19
+source: https://images.nvidia.com/aem-dam/Solutions/geforce/ampere/pdf/NVIDIA-ampere-GA102-GPU-Architecture-Whitepaper-V1.pdf (NVIDIA Ampere GA102 whitepaper, RTX 3080 10 GB (GA102)), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+[10de:2204]
+name: GeForce RTX 3090
+chip: GA102
+family: Ampere
+shader_units: 10496 CUDA cores
+boost_clock: 1695 MHz
+memory_size_mib: 24576
+memory_type: GDDR6X
+memory_bus_width: 384 bit
+memory_bandwidth: 936 GB/s
+source: https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3090/ (NVIDIA GeForce RTX 3090 page, RTX 3090 column), retrieved 2026-12-19
+source: https://images.nvidia.com/aem-dam/Solutions/geforce/ampere/pdf/NVIDIA-ampere-GA102-GPU-Architecture-Whitepaper-V1.pdf (NVIDIA Ampere GA102 whitepaper, RTX 3090 boost clock, memory and bandwidth), retrieved 2026-12-19
+source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
+
+# AMD and Intel. Many AMD device IDs carry several products, so those
+# records give only the names. Intel integrated graphics share system
+# memory and give no memory fields.
+
+[1002:67df]
+name: Radeon RX 470 / RX 480 / RX 570 / RX 580 / RX 590
+chip: Polaris 10 (Linux amdgpu chip id POLARIS10)
+family: Polaris (GCN 4)
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:67ef]
+name: Radeon RX 460 / RX 560 / RX 550 Series
+chip: Polaris 11 (Linux amdgpu chip id POLARIS11)
+family: Polaris (GCN 4)
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:67ff]
+name: Radeon RX 550 / RX 560 Series
+family: Polaris (GCN 4)
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:699f]
+name: Radeon RX 550 / RX 540 / 500 Series
+chip: Polaris 12 (Linux amdgpu chip id POLARIS12)
+family: Polaris (GCN 4)
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:687f]
+name: Radeon RX Vega (RX Vega 56 / RX Vega 64)
+chip: Vega 10 (Linux amdgpu chip id VEGA10)
+family: Vega
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:66af]
+name: Radeon VII
+chip: Vega 20 (Linux amdgpu chip id VEGA20)
+family: Vega
+shader_units: 3840 stream processors
+boost_clock: 1750 MHz
+memory_size_mib: 16384
+memory_type: HBM2
+memory_bus_width: 4096 bit
+memory_bandwidth: 1024 GB/s
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:7300]
+name: Radeon R9 Fury Series (includes R9 Fury X)
+chip: Fiji (Linux amdgpu chip id FIJI)
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; confirms the product names and series), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:67b0]
+name: Radeon R9 200 Series / R9 390 Series
+chip: Hawaii (Linux amdgpu chip id HAWAII)
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; confirms the product names and series), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:67b1]
+name: Radeon R9 200 Series / R9 390 Series
+chip: Hawaii (Linux amdgpu chip id HAWAII)
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; confirms the product names and series), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:6938]
+name: Radeon R9 200 Series / R9 380 Series
+chip: Tonga (Linux amdgpu chip id TONGA)
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; confirms the product names and series), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:6939]
+name: Radeon R9 200 Series / R9 380 Series
+chip: Tonga (Linux amdgpu chip id TONGA)
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; confirms the product names and series), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:731f]
+name: Radeon RX 5600 XT / RX 5700 / RX 5700 XT
+chip: Navi 10 (Linux amdgpu chip id NAVI10)
+family: RDNA
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:7340]
+name: Radeon RX 5500 XT / RX 5500
+chip: Navi 14 (Linux amdgpu chip id NAVI14)
+family: RDNA
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:73ff]
+name: Radeon RX 6600 / RX 6600 XT
+chip: Dimgrey Cavefish (Linux amdgpu chip id DIMGREY_CAVEFISH)
+family: RDNA 2
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://www.amd.com/en/products/graphics/desktops/radeon/6000-series.html (AMD page stating the architecture), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:73df]
+name: Radeon RX 6700 XT / RX 6750 XT / RX 6700 (also RX 6800M, RX 6700M)
+chip: Navy Flounder (Linux amdgpu chip id NAVY_FLOUNDER)
+family: RDNA 2
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://www.amd.com/en/products/graphics/desktops/radeon/6000-series.html (AMD page stating the architecture), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:73bf]
+name: Radeon RX 6800 / RX 6800 XT / RX 6900 XT
+chip: Sienna Cichlid (Linux amdgpu chip id SIENNA_CICHLID)
+family: RDNA 2
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://www.amd.com/en/products/graphics/desktops/radeon/6000-series.html (AMD page stating the architecture), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[1002:73af]
+name: Radeon RX 6900 XT
+chip: Sienna Cichlid (Linux amdgpu chip id SIENNA_CICHLID)
+family: RDNA 2
+shader_units: 5120 stream processors
+boost_clock: 2250 MHz
+memory_size_mib: 16384
+memory_type: GDDR6
+memory_bus_width: 256 bit
+memory_bandwidth: 512 GB/s
+source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
+source: https://www.amd.com/en/products/graphics/desktops/radeon/6000-series.html (AMD page stating the architecture), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
+
+[8086:0162]
+name: Intel HD Graphics 4000
+source: https://www.intel.com/content/www/us/en/products/sku/65719/intel-core-i73770-processor-8m-cache-up-to-3-90-ghz/specifications.html (Intel ARK, Core i7-3770: Processor Graphics HD Graphics 4000, Device ID 0x162), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
+
+[8086:0412]
+name: Intel HD Graphics 4600 (named so for the Core i7-4770; other CPUs with this ID may name it differently)
+source: https://www.intel.com/content/www/us/en/products/sku/75122/intel-core-i74770-processor-8m-cache-up-to-3-90-ghz/specifications.html (Intel ARK, Core i7-4770: HD Graphics 4600, Device ID 0x412), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
+
+[8086:1912]
+name: Intel HD Graphics 530
+family: Gen9
+shader_units: 24 execution units
+source: https://www.intel.com/content/www/us/en/products/sku/88195/intel-core-i76700k-processor-8m-cache-up-to-4-20-ghz/specifications.html (Intel ARK, Core i7-6700K: HD Graphics 530, Device ID 0x1912), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
+source: https://www.intel.com/content/dam/develop/external/us/en/documents/the-compute-architecture-of-intel-processor-graphics-gen9-v1d0.pdf (Intel whitepaper: HD Graphics 530 is a one-slice Gen9 instance; a Gen9 slice has 24 EUs), retrieved 2026-12-19
+
+[8086:5912]
+name: Intel HD Graphics 630
+source: https://www.intel.com/content/www/us/en/products/sku/97129/intel-core-i77700k-processor-8m-cache-up-to-4-50-ghz/specifications.html (Intel ARK, Core i7-7700K: HD Graphics 630, Device ID 0x5912), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
+
+[8086:3e92]
+name: Intel UHD Graphics 630
+source: https://www.intel.com/content/www/us/en/products/sku/126684/intel-core-i78700k-processor-12m-cache-up-to-4-70-ghz/specifications.html (Intel ARK, Core i7-8700K: UHD Graphics 630, Device ID 0x3E92), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
+
+[8086:4680]
+name: Intel UHD Graphics 770 (named so for the Core i9-12900K; other CPUs with this ID may name it differently)
+source: https://www.intel.com/content/www/us/en/products/sku/134599/intel-core-i912900k-processor-30m-cache-up-to-5-20-ghz/specifications.html (Intel ARK, Core i9-12900K: UHD Graphics 770, Device ID 0x4680), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
+
+[8086:9a49]
+name: Intel Iris Xe Graphics (named so for the Core i7-1185G7; other CPUs with this ID may name it differently)
+source: https://www.intel.com/content/www/us/en/products/sku/208664/intel-core-i71185g7-processor-12m-cache-up-to-4-80-ghz-with-ipu/specifications.html (Intel ARK, Core i7-1185G7: Iris Xe Graphics, Device ID 0x9A49), retrieved 2026-12-19
+source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19

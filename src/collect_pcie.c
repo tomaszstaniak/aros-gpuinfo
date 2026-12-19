@@ -32,11 +32,36 @@ static unsigned cap_offset(OOP_Object *dev, OOP_AttrID attr)
     return (unsigned)(v & 0xffff);
 }
 
-static void cfg_of(OOP_Object *dev, struct gi_cfg *c)
+/* Whether the extended space (0x100 and up) can be read. pci.hidd's
+   HasExtendedConfig() method is implemented with a 16-bit BOOL result
+   while it returns the device's ECAM address, so for every device whose
+   address has its low 16 bits clear (device 0, function 0 on any bus: all
+   cards behind PCI Express ports) it says no (up to pci.hidd 40.13; AROS
+   PR 2816). The attribute carries the whole address; it is read where the
+   SDK has it. */
+static int cfg_extended(OOP_Object *dev, const char **source)
 {
+    *source = "HasExtendedConfig()";
+    if (HIDD_PCIDevice_HasExtendedConfig(dev))
+        return 1;
+#ifdef aHidd_PCIDevice_ExtendedConfig
+    {
+        IPTR ecam = 0;
+        OOP_GetAttr(dev, aHidd_PCIDevice_ExtendedConfig, &ecam);
+        *source = "aHidd_PCIDevice_ExtendedConfig";
+        if (ecam)
+            return 1;
+    }
+#endif
+    return 0;
+}
+
+static void cfg_of(OOP_Object *dev, struct gi_cfg *c, const char **source)
+{
+    const char *dummy;
     c->read32 = cfg_read32;
     c->ud = dev;
-    c->extended = HIDD_PCIDevice_HasExtendedConfig(dev) ? 1 : 0;
+    c->extended = cfg_extended(dev, source ? source : &dummy);
 }
 
 void gi_pci_details(OOP_Object *dev, gj *e)
@@ -46,6 +71,7 @@ void gi_pci_details(OOP_Object *dev, gj *e)
     unsigned vend = 0, prod = 0, svend = 0, sprod = 0;
     const char *basis = NULL;
     struct gi_cfg cfg;
+    const char *ext_source = NULL;
 
     /* Bus addresses and widths of the BARs listed already */
     for (b = bars ? bars->first : NULL; b; b = b->next)
@@ -66,7 +92,7 @@ void gi_pci_details(OOP_Object *dev, gj *e)
     if (v)
         gj_set_int(e, "rom_size", (long long)v);
 
-    cfg_of(dev, &cfg);
+    cfg_of(dev, &cfg, &ext_source);
     {
         gj *p = gj_set_obj(e, "pcie");
         if (!gi_pcie_read_link(&cfg, cap_offset(dev, aHidd_PCIDevice_CapabilityPCIE), p))
@@ -81,6 +107,8 @@ void gi_pci_details(OOP_Object *dev, gj *e)
         gj_set_int(gj_get(e, "msi"), "configured_by_system", (long long)cnt);
     }
     gi_pci_read_intx(&cfg, e);
+    gj_set_bool(e, "extended_config", cfg.extended);
+    gj_set_str(e, "extended_config_source", ext_source);
     if (gj_is_true(gj_get(e, "pci_express")))
         gi_pci_read_rebar(&cfg, e);
 
@@ -103,7 +131,7 @@ void gi_pci_upstream(OOP_Object *bridge, gj *pcie)
     gj_set(u, "address", gj_strf("%02lx:%02lx.%lx", (unsigned long)bus, (unsigned long)d, (unsigned long)fn));
     {
         struct gi_cfg cfg;
-        cfg_of(bridge, &cfg);
+        cfg_of(bridge, &cfg, NULL);
         if (!gi_pcie_read_link(&cfg, cap_offset(bridge, aHidd_PCIDevice_CapabilityPCIE), u))
         {
             gj_set_str(u, "status", "absent");
