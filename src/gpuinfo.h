@@ -127,17 +127,35 @@ void gi_format_unit_value(char *buf, size_t len, long long value, long long unit
 #define GI_SYNC_VSYNCPLUS   0x0002
 #define GI_SYNC_INTERLACED  0x0004
 #define GI_SYNC_DBLSCAN     0x0008
-const char *gi_pcie_generation(int speed);      /* "PCIe 3.0" for code 3, NULL if unknown */
+const char *gi_pcie_generation(int speed);      /* "Gen3" for code 3, NULL if unknown */
 const char *gi_pcie_gts(int speed);             /* "8.0" (GT/s) */
 int gi_pcie_width_valid(int width);
 void gi_pcie_link_fields(unsigned long reg, int *speed, int *width);  /* Link Capabilities or Status */
 const char *gi_pcie_port_type(int type);
-void gi_pcie_link_text(char *buf, size_t len, int speed, int width);  /* "PCIe 3.0 x16" */
+void gi_pcie_link_text(char *buf, size_t len, int speed, int width);  /* "Gen3 x16" */
 long long gi_refresh_mhz(unsigned long long pixclock_hz, unsigned long htotal, unsigned long vtotal,
                          unsigned long flags);
 void gi_format_mhz(char *buf, size_t len, long long mhz);             /* "59.94 Hz" */
+void gi_sync_flags_text(char *buf, size_t len, unsigned long flags);  /* "progressive, +hsync, -vsync" */
+int gi_name_refresh_hz(const char *mode_name);                        /* 60 for "NV:1920x1080@60", else 0 */
+long long gi_measure_tolerance_mhz(long long rate_mhz, long long interval_ms, int edge_aligned);
 void gi_format_hz(char *buf, size_t len, unsigned long long hz);      /* "148.500 MHz" */
 const char *gi_virtual_device(unsigned vendor, unsigned device);      /* NULL: not a known emulated device */
+
+/* pciconf.c: configuration space decoding through a read callback */
+struct gi_cfg
+{
+    unsigned long (*read32)(void *ud, unsigned offset);   /* dword aligned offset */
+    void *ud;
+    int extended;           /* 1: offsets 0x100..0xfff may be read */
+};
+int gi_pcie_read_link(const struct gi_cfg *c, unsigned cap, gj *out);  /* 0: cap is 0 */
+void gi_pci_read_msi(const struct gi_cfg *c, unsigned msi_cap, unsigned msix_cap, gj *device);
+void gi_pci_read_intx(const struct gi_cfg *c, gj *device);
+void gi_pci_read_rebar(const struct gi_cfg *c, gj *device);
+/* "virtual", "likely physical" or "unknown"; basis says why */
+const char *gi_device_kind(unsigned vendor, unsigned device, unsigned subvendor, unsigned subdevice,
+                           const char **basis);
 
 /* specdb.c: reference specifications from a local text file */
 gj *gi_specdb_lookup(const char *dbtext, unsigned vendor, unsigned device, unsigned subvendor, unsigned subdevice);

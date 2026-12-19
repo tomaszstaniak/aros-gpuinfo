@@ -15,6 +15,11 @@ static int failures, checks;
 
 static const char *dir;
 
+static const char *nz_s(const gj *n)
+{
+    return gj_sval(n) ? gj_sval(n) : "";
+}
+
 static gj *load(const char *name)
 {
     char path[512], err[160];
@@ -607,9 +612,9 @@ static void test_pcie(void)
     gi_pcie_link_fields(0x1101ul, &speed, &width);
     CHECK(speed == 1 && width == 16, "Link Status 0x1101: 2.5 GT/s x16");
     gi_pcie_link_text(b, sizeof(b), 3, 16);
-    CHECK(!strcmp(b, "PCIe 3.0 x16"), "PCIe 3.0 x16");
+    CHECK(!strcmp(b, "PCIe Gen3 x16"), "PCIe Gen3 x16");
     gi_pcie_link_text(b, sizeof(b), 6, 8);
-    CHECK(!strcmp(b, "PCIe 6.0 x8"), "PCIe 6.0 x8");
+    CHECK(!strcmp(b, "PCIe Gen6 x8"), "PCIe Gen6 x8");
     CHECK(!gi_pcie_generation(0) && !gi_pcie_generation(7) && !gi_pcie_width_valid(3) && gi_pcie_width_valid(32),
           "undefined codes are not named");
     CHECK(gi_pcie_gts(4) && !strcmp(gi_pcie_gts(4), "16.0"), "Gen4 16.0 GT/s");
@@ -640,9 +645,9 @@ static void test_pcie(void)
             struct gi_fact f[GI_MAX_FACTS];
             int n = gi_adapter_facts(r, 0, f, GI_MAX_FACTS), j, found = 0;
             for (j = 0; j < n; j++)
-                if (!strcmp(f[j].label, "Bus interface") && strstr(f[j].value, "PCIe 3.0 x16 @ PCIe 1.1 x16"))
+                if (!strcmp(f[j].label, "Bus interface") && strstr(f[j].value, "PCIe Gen3 x16 @ PCIe Gen1 x16"))
                     found = 1;
-            CHECK(found, "card shows PCIe 3.0 x16 @ PCIe 1.1 x16");
+            CHECK(found, "card shows PCIe Gen3 x16 @ PCIe Gen1 x16");
         }
         gj_free(r);
     }
@@ -722,7 +727,7 @@ static void test_adapters_030(void)
     }
     CHECK(power && board && vbios && bus, "card facts: raw power limit, board maker, VBIOS missing, link source");
     text = gi_text_report(r, NULL);
-    CHECK(text && strstr(text, "Graphics card") && strstr(text, "PCIe 3.0 x16 @ PCIe 1.1 x16") &&
+    CHECK(text && strstr(text, "Graphics card") && strstr(text, "PCIe Gen3 x16 @ PCIe Gen1 x16") &&
           strstr(text, "pixel_clock_hz=148500"), "text: card section, link and the warning's values");
     CHECK(text && !strstr(text, "\xe2\x80\x94"), "no em dash");
     free(text);
@@ -745,7 +750,7 @@ static void test_adapters_030(void)
                 const char *fl = gj_get_s(x, "field");
                 if (fl && !strcmp(fl, "pixel_clock_hz"))
                     clk = 1;
-                if (fl && !strcmp(fl, "PCIe link now") && strstr(gj_get_s(x, "good"), "PCIe 3.0 x8"))
+                if (fl && !strcmp(fl, "PCIe link now") && strstr(gj_get_s(x, "good"), "PCIe Gen3 x8"))
                     link = 1;
             }
             CHECK(clk && link, "comparison shows the pixel clock and the link change");
@@ -947,6 +952,330 @@ static void test_tester_20261214(void)
     gj_free(r);
 }
 
+/*** Configuration space: bounds and invalid registers ***********************/
+
+/* 4 KiB of simulated configuration space; reads outside are recorded */
+struct simcfg
+{
+    unsigned char b[4096];
+    unsigned max_read;      /* highest offset read + 3 */
+    int out_of_range;
+};
+
+static unsigned long sim_read32(void *ud, unsigned off)
+{
+    struct simcfg *c = ud;
+    if (off + 3 > c->max_read)
+        c->max_read = off + 3;
+    if (off > 4092)
+    {
+        c->out_of_range = 1;
+        return 0xffffffffUL;
+    }
+    return (unsigned long)c->b[off] | ((unsigned long)c->b[off + 1] << 8) | ((unsigned long)c->b[off + 2] << 16) |
+           ((unsigned long)c->b[off + 3] << 24);
+}
+
+static void sim_put32(struct simcfg *c, unsigned off, unsigned long v)
+{
+    c->b[off] = (unsigned char)v;
+    c->b[off + 1] = (unsigned char)(v >> 8);
+    c->b[off + 2] = (unsigned char)(v >> 16);
+    c->b[off + 3] = (unsigned char)(v >> 24);
+}
+
+static void sim_init(struct simcfg *c, struct gi_cfg *io, int ext)
+{
+    memset(c, 0, sizeof(*c));
+    io->read32 = sim_read32;
+    io->ud = c;
+    io->extended = ext;
+}
+
+static const char *st_of(const gj *o)
+{
+    return gj_get_s(o, "status") ? gj_get_s(o, "status") : "";
+}
+
+static void test_config_bounds(void)
+{
+    struct simcfg c;
+    struct gi_cfg io;
+    gj *e, *p;
+    const char *basis;
+
+    /* QEMU's virtio GPU behind a Q35 root port: capability 0x40, version 2,
+       Link Capabilities 0x00000411, Link Status 0x0011 (read 2026-12-19) */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x40, 0x00020010);
+    sim_put32(&c, 0x4c, 0x00000411);
+    sim_put32(&c, 0x50, 0x00110000);
+    e = gj_obj();
+    p = gj_set_obj(e, "pcie");
+    CHECK(gi_pcie_read_link(&io, 0x40, p) && !strcmp(st_of(p), "ok"), "QEMU root port device: link decoded");
+    {
+        long long ms = 0, mw = 0, cs = 0, cw = 0;
+        gj_get_i(p, "max_speed", &ms);
+        gj_get_i(p, "max_width", &mw);
+        gj_get_i(p, "current_speed", &cs);
+        gj_get_i(p, "current_width", &cw);
+        CHECK(ms == 1 && mw == 1 && cs == 1 && cw == 1, "2.5 GT/s x1 from 0x411 and 0x0011");
+    }
+    CHECK(c.max_read <= 0x6f, "no read past the version 2 structure");
+    gj_free(e);
+
+    /* A PCI Express capability at 0xfc would read up to 0x12f */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0xfc, 0x00020010);
+    e = gj_obj();
+    p = gj_set_obj(e, "pcie");
+    gi_pcie_read_link(&io, 0xfc, p);
+    CHECK(!strcmp(st_of(p), "invalid"), "capability at 0xfc: invalid");
+    CHECK(c.max_read == 0, "capability at 0xfc: nothing read");
+    gj_free(e);
+
+    /* Version 2 at 0xd4: the v1 part fits, LinkCap2 at 0x100 does not */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0xd4, 0x00020010);
+    e = gj_obj();
+    p = gj_set_obj(e, "pcie");
+    gi_pcie_read_link(&io, 0xd4, p);
+    CHECK(!strcmp(st_of(p), "invalid") && c.max_read < 0x100, "version 2 at 0xd4: invalid, no read past 0xff");
+    gj_free(e);
+
+    /* Unknown capability version */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x40, 0x00070010);
+    e = gj_obj();
+    p = gj_set_obj(e, "pcie");
+    gi_pcie_read_link(&io, 0x40, p);
+    CHECK(!strcmp(st_of(p), "invalid"), "capability version 7: invalid");
+    gj_free(e);
+
+    /* All ones */
+    sim_init(&c, &io, 1);
+    memset(c.b, 0xff, sizeof(c.b));
+    e = gj_obj();
+    p = gj_set_obj(e, "pcie");
+    gi_pcie_read_link(&io, 0x40, p);
+    CHECK(!strcmp(st_of(p), "unreadable"), "all ones: unreadable");
+    gi_pci_read_rebar(&io, e);
+    CHECK(!strcmp(st_of(gj_get(e, "resizable_bar")), "unreadable"), "all ones in the extended space: unreadable");
+    gj_free(e);
+
+    /* Resizable BAR at 0xffc would read 0x1004 */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x100, 0xffc00001);   /* AER, next 0xffc */
+    sim_put32(&c, 0xffc, 0x00010015);   /* Resizable BAR */
+    e = gj_obj();
+    gi_pci_read_rebar(&io, e);
+    CHECK(!strcmp(st_of(gj_get(e, "resizable_bar")), "invalid") && !c.out_of_range && c.max_read <= 0xfff,
+          "Resizable BAR at 0xffc: invalid, no read past 0xfff");
+    gj_free(e);
+
+    /* Six entries that would run past the end */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x100, 0x00010015 | (0xfd0UL << 20));
+    sim_put32(&c, 0xfd0, 0x00010015);
+    sim_put32(&c, 0xfd8, 0x000000c0);   /* 6 BARs */
+    e = gj_obj();
+    gi_pci_read_rebar(&io, e);
+    CHECK(!strcmp(st_of(gj_get(e, "resizable_bar")), "invalid") && c.max_read <= 0xfff, "six entries past the end: invalid");
+    gj_free(e);
+    /* ...the first capability was the Resizable BAR at 0x100 already: */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x100, 0x00010015);
+    sim_put32(&c, 0x104, 0x00000100);   /* supports 16 MiB only */
+    sim_put32(&c, 0x108, 0xff003f20);   /* 1 BAR, index 0, size field 0x3f, high bits set */
+    e = gj_obj();
+    gi_pci_read_rebar(&io, e);
+    {
+        const gj *b = gj_at(gj_path(e, "resizable_bar.bars"), 0);
+        long long cur = 0, code = 0;
+        gj_get_i(b, "current_size", &cur);
+        gj_get_i(b, "size_code", &code);
+        CHECK(code == 31 && cur == (1048576LL << 31), "size field masked to 5 bits: code 31, 2 PiB, no 64 PiB");
+    }
+    gj_free(e);
+
+    /* Zero and seven BARs; index above 5 */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x100, 0x00010015);
+    sim_put32(&c, 0x108, 0x00000000);
+    e = gj_obj();
+    gi_pci_read_rebar(&io, e);
+    CHECK(!strcmp(st_of(gj_get(e, "resizable_bar")), "invalid"), "zero BARs listed: invalid");
+    gj_free(e);
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x100, 0x00010015);
+    sim_put32(&c, 0x108, 0x000000e6);   /* 7 BARs, index 6 */
+    e = gj_obj();
+    gi_pci_read_rebar(&io, e);
+    CHECK(!strcmp(st_of(gj_get(e, "resizable_bar")), "invalid"), "seven BARs listed: invalid");
+    gj_free(e);
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x100, 0x00010015);
+    sim_put32(&c, 0x108, 0x00000026);   /* 1 BAR, index 6 */
+    e = gj_obj();
+    gi_pci_read_rebar(&io, e);
+    CHECK(!strcmp(st_of(gj_at(gj_path(e, "resizable_bar.bars"), 0)), "invalid"), "BAR index 6: entry invalid");
+    gj_free(e);
+
+    /* A loop in the extended list, and a pointer below 0x100 */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x100, 0x14000001);   /* next 0x140 */
+    sim_put32(&c, 0x140, 0x10000002);   /* next 0x100 */
+    e = gj_obj();
+    gi_pci_read_rebar(&io, e);
+    CHECK(!strcmp(st_of(gj_get(e, "resizable_bar")), "invalid") &&
+          strstr(gj_get_s(gj_get(e, "resizable_bar"), "reason"), "returns"), "looping list: invalid");
+    gj_free(e);
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x100, 0x08000001);   /* next 0x080 */
+    e = gj_obj();
+    gi_pci_read_rebar(&io, e);
+    CHECK(!strcmp(st_of(gj_get(e, "resizable_bar")), "invalid"), "pointer below 0x100: invalid");
+    gj_free(e);
+    sim_init(&c, &io, 1);
+    e = gj_obj();
+    gi_pci_read_rebar(&io, e);
+    CHECK(!strcmp(st_of(gj_get(e, "resizable_bar")), "absent"), "no extended capabilities: absent");
+    gj_free(e);
+    sim_init(&c, &io, 0);
+    e = gj_obj();
+    gi_pci_read_rebar(&io, e);
+    CHECK(!strcmp(st_of(gj_get(e, "resizable_bar")), "unavailable") && c.max_read == 0,
+          "no extended access: unavailable, nothing read");
+    gj_free(e);
+
+    /* MSI reserved codes, MSI at 0xfc stays inside */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0xfc, 0x00fe0005);    /* MMC 7, MME 7 */
+    e = gj_obj();
+    gi_pci_read_msi(&io, 0xfc, 0, e);
+    CHECK(!gj_path(e, "msi.vectors_capable") && gj_path(e, "msi.vectors_capable_code") && c.max_read <= 0xff,
+          "MSI reserved codes kept raw, no vector count");
+    gj_free(e);
+
+    /* Line interrupt: pin, line and the Command register's INTx disable */
+    sim_init(&c, &io, 1);
+    sim_put32(&c, 0x04, 0x00000407);
+    sim_put32(&c, 0x3c, 0x0000010b);
+    e = gj_obj();
+    gi_pci_read_intx(&io, e);
+    CHECK(!strcmp(nz_s(gj_path(e, "intx.pin")), "INTA") && gj_is_true(gj_path(e, "intx.disabled_by_command")),
+          "INTA, disabled in the Command register");
+    gj_free(e);
+
+    /* Kind of device */
+    CHECK(!strcmp(gi_device_kind(0x1af4, 0x1050, 0x1af4, 0x1100, &basis), "virtual"), "virtio GPU: virtual");
+    CHECK(!strcmp(gi_device_kind(0x1013, 0x00b8, 0x1af4, 0x1100, &basis), "virtual"),
+          "QEMU Cirrus with a real vendor ID: virtual by its subsystem");
+    CHECK(!strcmp(gi_device_kind(0x10de, 0x13c0, 0x1458, 0x3679, &basis), "likely physical"), "GTX 980: likely physical");
+    CHECK(!strcmp(gi_device_kind(0x1234, 0x5678, 0, 0, &basis), "unknown"), "unknown vendor: unknown");
+}
+
+static void test_review_cases(void)
+{
+    gj *r, *a, *b, *c;
+    const gj *w, *x;
+    char buf[96];
+    int n;
+
+    /* PCI_CONFIG_INVALID from an invalid structure */
+    r = mk("{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"pci\": {\"status\": \"ok\", \"display_controllers\": "
+           "[{\"address\": \"01:00.0\", \"vendor_id\": \"0x10de\", \"product_id\": \"0x13c0\", \"pci_express\": true, "
+           "\"resizable_bar\": {\"status\": \"invalid\", \"reason\": \"the capability lists 0 BARs at 0x100\"}}]}}");
+    CHECK(warning(r, "PCI_CONFIG_INVALID"), "invalid Resizable BAR reported");
+    gj_free(r);
+
+    /* #2754 explained by kHz, but the display counts 144 Hz */
+    r = screen_report(148500, 2200, 1125, 3, 1000000000LL / 148500, 144000);
+    CHECK(warning(r, "PIXEL_CLOCK_UNIT_KHZ"), "kHz clock with a 144 Hz count: unit still reported");
+    w = warning(r, "REFRESH_MISMATCH");
+    CHECK(w && strstr(gj_get_s(w, "message"), "unit corrected") && strstr(gj_get_s(w, "message"), "144.00 Hz"),
+          "kHz clock with a 144 Hz count: the remaining difference reported");
+    CHECK(!strstr(gj_get_s(warning(r, "PIXEL_CLOCK_UNIT_KHZ"), "message"), "agrees"),
+          "the unit finding does not claim the count agrees");
+    gj_free(r);
+    r = screen_report(148500, 2200, 1125, 3, 1000000000LL / 148500, 60000);
+    CHECK(!warning(r, "REFRESH_MISMATCH") && strstr(gj_get_s(warning(r, "PIXEL_CLOCK_UNIT_KHZ"), "message"), "agrees"),
+          "kHz clock with a 60 Hz count: count agrees, no mismatch");
+    gj_free(r);
+
+    /* Mode name evidence */
+    CHECK(gi_name_refresh_hz("NV:1920x1080@60") == 60 && gi_name_refresh_hz("NV:1920x1080@") == 0 &&
+          gi_name_refresh_hz("1024x768") == 0 && gi_name_refresh_hz("x@60Hz") == 0, "rate parsed from mode names");
+    r = screen_report(148500000, 2200, 1125, 3, 6, -1);
+    gj_put((gj *)gj_get(gj_get(gj_at(gj_get(r, "screens"), 0), "timing"), "sync"), "description",
+           gj_str("NV:1920x1080@75"));
+
+    gi_analyse(r);
+    CHECK(warning(r, "MODE_NAME_REFRESH_DIFFERS"), "figures 60 Hz, name 75 Hz: noted");
+    gj_free(r);
+
+    /* A count from a display that may show another screen is not compared */
+    r = screen_report(148500000, 2200, 1125, 3, 6, 144000);
+    gj_put((gj *)gj_get(gj_get(gj_at(gj_get(r, "screens"), 0), "timing"), "measured"), "screen_shown_unknown",
+           gj_bool(1));
+
+    gi_analyse(r);
+    CHECK(!warning(r, "REFRESH_MISMATCH"), "screen maybe hidden: no mismatch from the count");
+    gj_free(r);
+
+    /* Sync flags 0 */
+    gi_sync_flags_text(buf, sizeof(buf), 0);
+    CHECK(strstr(buf, "no flags set") && !strstr(buf, "-hsync"), "flags 0 not shown as negative polarity");
+
+    /* Edge-aligned measurement error over 1 s at 60 Hz: about 0.12 Hz */
+    CHECK(gi_measure_tolerance_mhz(60000, 1000, 1) <= 130 && gi_measure_tolerance_mhz(60000, 500, 0) == 2000,
+          "measurement error: aligned 0.12 Hz, unaligned one frame");
+
+    /* BARs compared in both directions */
+    a = mk("{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"pci\": {\"display_controllers\": [{\"address\": "
+           "\"01:00.0\", \"vendor_id\": \"0x10de\", \"product_id\": \"0x13c0\", \"subsystem_vendor_id\": \"0x1458\", "
+           "\"subsystem_id\": \"0x3679\", \"bars\": [{\"index\": 0, \"size\": 16777216, \"kind\": \"memory\"}]}]}}");
+    b = mk("{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"pci\": {\"display_controllers\": [{\"address\": "
+           "\"01:00.0\", \"vendor_id\": \"0x10de\", \"product_id\": \"0x13c0\", \"subsystem_vendor_id\": \"0x1458\", "
+           "\"subsystem_id\": \"0x3679\", \"bars\": [{\"index\": 0, \"size\": 16777216, \"kind\": \"memory\"}, "
+           "{\"index\": 1, \"size\": 268435456, \"kind\": \"memory\", \"address_64bit\": true}]}]}}");
+    c = gi_compare(a, b);
+    for (n = 0, x = gj_get(c, "changes") ? gj_get(c, "changes")->first : NULL; x; x = x->next)
+        n += gj_get_s(x, "field") && !strcmp(gj_get_s(x, "field"), "BAR 1 size");
+    CHECK(n == 1, "A to B: the added BAR is found");
+    gj_free(c);
+    c = gi_compare(b, a);
+    for (n = 0, x = gj_get(c, "changes") ? gj_get(c, "changes")->first : NULL; x; x = x->next)
+        n += gj_get_s(x, "field") && !strcmp(gj_get_s(x, "field"), "BAR 1 size");
+    CHECK(n == 1, "B to A: the removed BAR is found");
+    gj_free(c);
+    gj_free(a);
+    gj_free(b);
+
+    /* Card view: measured rate without a computed one; VRAM in use */
+    r = mk("{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"pci\": {\"display_controllers\": [{\"address\": "
+           "\"01:00.0\", \"vendor_id\": \"0x10de\", \"product_id\": \"0x13c0\", \"kind\": \"likely physical\"}]}, "
+           "\"drivers\": [{\"id\": \"driver:0\", \"name\": \"nvgfx.hidd\", \"pci\": [\"01:00.0\"], \"memory\": "
+           "{\"total\": {\"status\": \"ok\", \"value\": 4294967296}, \"free\": {\"status\": \"ok\", \"value\": "
+           "3221225472}}}], \"screens\": [{\"public_name\": \"Workbench\", \"default\": true, \"driver\": \"driver:0\", "
+           "\"width\": 1920, \"height\": 1080, \"depth\": 24, \"timing\": {\"measured\": {\"status\": \"ok\", "
+           "\"refresh_mhz\": 60010, \"interval_ms\": 1000, \"frames\": 60}}}]}");
+    {
+        struct gi_fact f[GI_MAX_FACTS];
+        int k, nf = gi_adapter_facts(r, 0, f, GI_MAX_FACTS), hz = 0, vram = 0;
+        for (k = 0; k < nf; k++)
+        {
+            if (!strcmp(f[k].label, "Screen") && strstr(f[k].value, "60.01 Hz counted"))
+                hz = 1;
+            if (!strcmp(f[k].label, "Video memory") && strstr(f[k].value, "in use"))
+                vram = 1;
+        }
+        CHECK(hz, "card view keeps the counted rate when the mode gives none");
+        CHECK(vram, "card view shows memory in use as total minus free");
+    }
+    gj_free(r);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "tests/fixtures";
@@ -967,6 +1296,8 @@ int main(int argc, char **argv)
     test_old_reports();
     test_screen_geometry();
     test_tester_20261214();
+    test_config_bounds();
+    test_review_cases();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

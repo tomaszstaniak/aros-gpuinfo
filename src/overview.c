@@ -155,6 +155,11 @@ static void sensors_line(const gj *r, const char *addr, struct facts *fs)
              "telemetry is not available on this system" : "no sensor declares that it measures this card");
         return;
     }
+    {
+        const char *at = gj_path(r, "sensors.read_at") ? gj_sval(gj_path(r, "sensors.read_at")) : NULL;
+        if (at)
+            fact(fs, "Sensors read", "local clock", 1, "%s", at);
+    }
     fact(fs, "Temperature", "driver sensor", temp[0] != 0, "%s", temp[0] ? temp : "not reported");
     fact(fs, "Fan", "driver sensor", fan[0] != 0, "%s", fan[0] ? fan : "not reported");
     fact(fs, "Board power", "driver sensor", power[0] != 0, "%s", power[0] ? power : "not reported");
@@ -178,7 +183,8 @@ int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
 
     if (d)
     {
-        const char *virt = gj_get_s(d, "kind_basis");
+        const char *kind = gj_get_s(d, "kind");
+        const char *virt = (kind && !strcmp(kind, "virtual")) ? nz(gj_get_s(d, "kind_basis"), "emulated") : NULL;
         ref = gj_path(d, "reference.fields");
         fact(&fs, "Name", gj_get_s(d, "product_name") ? "pci.ids" : (gj_get_s(ref, "name") ? "reference" : ""),
              1, "%s", nz(gj_get_s(d, "product_name"), nz(gj_get_s(ref, "name"), "not in DEVS:pci.ids")));
@@ -203,9 +209,11 @@ int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
 
         drv = driver_of(r, addr, 0);
         if (virt)
-            fact(&fs, "Kind", "PCI vendor ID", 1, "virtual: %s", virt);
-        else
-            fact(&fs, "Kind", "PCI vendor ID", 1, "physical device");
+            fact(&fs, "Kind", "PCI IDs", 1, "virtual: %s", virt);
+        else if (kind && !strcmp(kind, "physical"))
+            fact(&fs, "Kind", "PCI vendor ID (older report)", 1, "physical device");
+        else if (kind)
+            fact(&fs, "Kind", "PCI IDs", strcmp(kind, "unknown") != 0, "%s", kind);
 
         /* Bus interface */
         p = gj_get(d, "pcie");
@@ -221,12 +229,15 @@ int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
             gi_pcie_link_text(b, sizeof(b), (int)cs, (int)cw);
             if (cw == 0)
                 fact(&fs, "Bus interface", "PCI config", 1, "%s, link down", a);
+            else if (gi_pcie_gts((int)ms) && gi_pcie_gts((int)cs))
+                fact(&fs, "Bus interface", "PCI config", 1, "%s @ %s (%s GT/s maximum, %s GT/s now)%s", a, b,
+                     gi_pcie_gts((int)ms), gi_pcie_gts((int)cs), (cs < ms) ? "; lower when idle is normal" : "");
             else
-                fact(&fs, "Bus interface", "PCI config", 1, "%s @ %s%s", a, b,
-                     (cs < ms) ? " (lower speed when idle is normal)" : "");
+                fact(&fs, "Bus interface", "PCI config", 1, "%s @ %s", a, b);
         }
         else if (gj_is_true(gj_get(d, "pci_express")))
-            fact(&fs, "Bus interface", "", 0, "PCI Express, link %s%s%s", p ? "not read" : "not in this report",
+            fact(&fs, "Bus interface", "", 0, "PCI Express, link %s%s%s",
+                 !p ? "not in this report" : nz(gj_get_s(p, "status"), "not read"),
                  gj_get_s(p, "reason") ? ": " : "", nz(gj_get_s(p, "reason"), ""));
         else
             fact(&fs, "Bus interface", "PCI config", 1, "PCI (no PCI Express capability)");
@@ -234,20 +245,31 @@ int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
         if (gj_get(d, "msi") || gj_get(d, "msix"))
         {
             long long ts = 0, ve = 0;
-            const gj *mx = gj_get(d, "msix"), *mi = gj_get(d, "msi");
+            const gj *mx = gj_get(d, "msix"), *mi = gj_get(d, "msi"), *ix = gj_get(d, "intx");
+            int has_mi = gj_is_true(gj_get(mi, "present")), has_mx = gj_is_true(gj_get(mx, "present"));
+            char other[48];
+            snprintf(other, sizeof(other), "%s%s%s", has_mi ? "MSI" : "", has_mi && has_mx ? " and " : "",
+                     has_mx ? "MSI-X" : "");
             gj_get_i(mx, "table_size", &ts);
             gj_get_i(mi, "vectors_enabled", &ve);
+            /* What the registers enable; whether a driver handles the
+               interrupts is not visible in them */
             if (gj_is_true(gj_get(mx, "enabled")))
-                snprintf(buf, sizeof(buf), "MSI-X in use (%lld vectors)", ts);
+                snprintf(buf, sizeof(buf), "MSI-X enabled (table of %lld)", ts);
             else if (gj_is_true(gj_get(mi, "enabled")))
-                snprintf(buf, sizeof(buf), "MSI in use (%lld vector%s)", ve, ve == 1 ? "" : "s");
-            else if (gj_is_true(gj_get(mi, "present")) || gj_is_true(gj_get(mx, "present")))
-                snprintf(buf, sizeof(buf), "line interrupt (%s%s%s supported, not in use)",
-                         gj_is_true(gj_get(mi, "present")) ? "MSI" : "",
-                         gj_is_true(gj_get(mi, "present")) && gj_is_true(gj_get(mx, "present")) ? " and " : "",
-                         gj_is_true(gj_get(mx, "present")) ? "MSI-X" : "");
+                snprintf(buf, sizeof(buf), "MSI enabled (%lld vector%s)", ve, ve == 1 ? "" : "s");
+            else if (!ix || !gj_get_s(ix, "pin") || strcmp(nz(gj_get_s(ix, "status"), ""), "ok"))
+                snprintf(buf, sizeof(buf), "%s%s", other[0] ? other : "no MSI or MSI-X capability",
+                         other[0] ? " not enabled; line interrupt not read" : "");
+            else if (!strcmp(gj_get_s(ix, "pin"), "none"))
+                snprintf(buf, sizeof(buf), "none enabled: no interrupt pin%s%s%s", other[0] ? ", " : "", other,
+                         other[0] ? " not enabled" : "");
+            else if (gj_is_true(gj_get(ix, "disabled_by_command")))
+                snprintf(buf, sizeof(buf), "none enabled: %s disabled in the Command register%s%s%s",
+                         gj_get_s(ix, "pin"), other[0] ? ", " : "", other, other[0] ? " not enabled" : "");
             else
-                snprintf(buf, sizeof(buf), "line interrupt (no MSI or MSI-X capability)");
+                snprintf(buf, sizeof(buf), "line interrupt %s not disabled%s%s%s", gj_get_s(ix, "pin"),
+                         other[0] ? ", " : "", other, other[0] ? " not enabled" : "");
             fact(&fs, "Interrupts", "PCI config", 1, "%s", buf);
         }
 
@@ -265,8 +287,11 @@ int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
                 fact(&fs, "Resizable BAR", "PCI config", 1, "supported, BAR %lld is %s", idx, sz);
             }
             else if (st)
-                fact(&fs, "Resizable BAR", "PCI config", !strcmp(st, "not present"), "%s",
-                     !strcmp(st, "not present") ? "not supported by the device" : st);
+            {
+                int absent = !strcmp(st, "not present") || !strcmp(st, "absent");
+                fact(&fs, "Resizable BAR", "PCI config", absent, "%s%s%s", absent ? "not supported by the device" : st,
+                     !absent && gj_get_s(rb, "reason") ? ": " : "", absent ? "" : nz(gj_get_s(rb, "reason"), ""));
+            }
         }
     }
     else
@@ -317,10 +342,17 @@ int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
         if (ht)
         {
             gi_format_bytes(a, sizeof(a), t);
-            if (hf)
+            if (hf && f >= 0 && f <= t)
+            {
+                char u[32];
+                gi_format_bytes(b, sizeof(b), f);
+                gi_format_bytes(u, sizeof(u), t - f);
+                fact(&fs, "Video memory", "driver; in use = total - free", 1, "%s, %s in use, %s free", a, u, b);
+            }
+            else if (hf)
             {
                 gi_format_bytes(b, sizeof(b), f);
-                fact(&fs, "Video memory", "driver", 1, "%s, %s free", a, b);
+                fact(&fs, "Video memory", "driver", 1, "%s, %s free (more than the total: no use computed)", a, b);
             }
             else
                 fact(&fs, "Video memory", "driver", 1, "%s", a);
@@ -383,6 +415,9 @@ int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
         if (hz[0] && mz[0])
             fact(&fs, "Screen", "graphics.library", 1, "%lldx%lld, %lld bit, %s from the mode, %s counted", w, h, dp,
                  hz, mz);
+        else if (mz[0])
+            fact(&fs, "Screen", "graphics.library", 1, "%lldx%lld, %lld bit, %s counted (the mode gives no rate)", w,
+                 h, dp, mz);
         else
             fact(&fs, "Screen", "graphics.library", 1, "%lldx%lld, %lld bit%s%s%s", w, h, dp, hz[0] ? ", " : "", hz,
                  hz[0] ? "" : (mz[0] ? "" : ", refresh rate unknown"));

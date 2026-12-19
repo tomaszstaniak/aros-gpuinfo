@@ -41,14 +41,6 @@ static const char *cgx_name(IPTR f)
     return f < sizeof(names) / sizeof(names[0]) ? names[f] : "other";
 }
 
-static void flag_names(char *buf, size_t len, IPTR f)
-{
-    snprintf(buf, len, "%s%s%s%s", (f & GI_SYNC_INTERLACED) ? "interlaced" : "progressive",
-             (f & GI_SYNC_DBLSCAN) ? ", double scan" : "",
-             (f & GI_SYNC_HSYNCPLUS) ? ", +hsync" : ", -hsync",
-             (f & GI_SYNC_VSYNCPLUS) ? ", +vsync" : ", -vsync");
-}
-
 /* The figures of one sync object */
 static void read_sync(OOP_Object *sync, gj *o)
 {
@@ -76,7 +68,7 @@ static void read_sync(OOP_Object *sync, gj *o)
     gj_set_int(o, "vsync_end", (long long)vse);
     gj_set_int(o, "vtotal", (long long)vt);
     gj_set_int(o, "flags", (long long)fl);
-    flag_names(fn, sizeof(fn), fl);
+    gi_sync_flags_text(fn, sizeof(fn), (unsigned long)fl);
     gj_set_str(o, "scan", fn);
     if (desc)
         gj_set(o, "description", gi_safe_str((const char *)desc, 64));

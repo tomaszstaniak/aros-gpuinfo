@@ -36,11 +36,11 @@ A measured value is an object:
 | `system` | `arch`, `abi`, `exec`, `exec_id`, `version_library`, `graphics_library`, `intuition_library`, `hiddclass`, `memory` (`free`, `largest_block`, `total`) |
 | `environment` | graphics variables only: `name`, `env` (now), `envarc` (saved for the next start) |
 | `virgl` | `env` (`VirGL-Status`, `VirGL-Released`, `VirGL-Timeout` as left by the last OpenGL program, age unknown), `provider` (the sensor holding the VirGL driver's counters, when present) |
-| `pci` | `status`, `device_count`, `names_source`, `reference_source`, `display_controllers`: `address` (bus:device.function), numeric `vendor_id`, `product_id`, `subsystem_vendor_id`, `subsystem_id`, `revision`, `class_code`, names when `DEVS:pci.ids` has them (`vendor_name`, `product_name`, `subsystem_vendor_name`, `subsystem_name`), `kind` (`physical` or `virtual`, from the vendor and device ID) with `kind_basis`, `owner`, `device_path`, `bars` (address windows, not memory: `index`, `size`, `kind`, `prefetchable`, `bus_address`, `address_64bit`), `rom_size` (the ROM is not read), `pci_express`, `pcie`, `msi`, `msix`, `resizable_bar`, `reference`, `drivers` |
+| `pci` | `status`, `device_count`, `names_source`, `reference_source`, `display_controllers`: `address` (bus:device.function), numeric `vendor_id`, `product_id`, `subsystem_vendor_id`, `subsystem_id`, `revision`, `class_code`, names when `DEVS:pci.ids` has them (`vendor_name`, `product_name`, `subsystem_vendor_name`, `subsystem_name`), `kind` (`virtual`, `likely physical` or `unknown`, from the vendor, device and subsystem IDs; reports before 0.3.0-r3 say `physical`) with `kind_basis`, `owner`, `device_path`, `bars` (address windows, not memory: `index`, `size`, `kind`, `prefetchable`, `bus_address`, `address_64bit`), `rom_size` (the ROM is not read), `pci_express`, `pcie`, `msi`, `msix`, `intx`, `resizable_bar`, `reference`, `drivers` |
 | `drivers` | graphics drivers in the hardware tree: `id`, `name`, `version` (of the resident module), `hardware_name`, `class`, `driver_name`, `windowed`, `device_path`, `memory` (measurements), `pci` with `pci_link` (`relation` or `aHW_Device`), `displays` (ABIv1, each with `modes`), `modes` (ABIv11), `screens`, `exposes` |
 | `screens` | public screens: size, `depth`, `mode_id`, `mode_name`, `monitor`, `pixel_format`, `bytes_per_pixel`, `bytes_per_row`, `bitmap_width`, `bitmap_height`, `timing`, `driver`, `driver_name`, `display` |
 | `monitors` | Intuition's monitor objects: `name`, `driver_name`, `manufacturer`, `memory_size` |
-| `sensors` | `status`, `association_method`, `objects`: `id`, `name`, `hardware_name`, `class`, `monitors` (what the provider says it measures), `association` (`relation` or `none`), `exposed_by`, `entries` |
+| `sensors` | `status`, `read_at` (local time of the reading; the window can read the sensors again later than `capture.time`), `read_duration_ms` (only for such a later reading), `association_method`, `objects`: `id`, `name`, `hardware_name`, `class`, `monitors` (what the provider says it measures), `association` (`relation` or `none`), `exposed_by`, `entries` |
 | `components` | `loaded` (libraries and HIDD modules in memory with their version), `files` (graphics files on disk with size, date and `$VER`) |
 | `probe` | the render test in the current settings, when it ran: `status` (`pass`, `fail`, `no_context`, `incomplete`), `mode` (`system`), `env_system`, `env_set_for_test`, `env_seen_by_mesa` (the scan-out variables in ENV:, set for the test, and as `GetVar()` returns them in the test process), `scope`, GL strings and limits of the test's own context, `scanout` and `scanout_at_end` (`query`, `gallium_library`, `active`, `buffers`, `on_plane`, `swaps`, `no_wait`, from gallium.library 26.1 or later), `tests` (`name`, `stage`, `result` `pass`, `fail`, `skip` or `inconclusive`, `detail`, `expected`, `actual`, `at`; `resize-cycles` has `steps`, `frame-time` has `frame_ms_avg`, `frame_ms_min`, `frame_ms_max`, `frame_ms_p95` and `ms_per_frame`), `journal`, `virgl_status_after` |
 | `probe_modes` | the render test in other modes, each shaped like `probe` with `mode` `scanout3`, `scanout2` or `off`; one entry per mode |
@@ -53,19 +53,33 @@ A measured value is an object:
 Read from the configuration space through pci.hidd; nothing is written and
 the device's memory is not touched.
 
-- `pcie`: `status` (`ok`, `absent`, `unreadable`), `capability_offset`,
+Status values of the configuration space structures: `ok` (decoded),
+`absent` (the device has none), `unavailable` (the system gives no access,
+for example to the extended space), `unreadable` (the registers read all
+ones), `invalid` (the registers contradict the specification, such as a
+structure that would run past the end of its space; `reason` says what,
+the raw registers are kept and nothing is decoded from them). Every
+structure is checked against the end of its space before it is read.
+
+- `pcie`: `status`, `capability_offset`,
   `capability_version`, `port_type`, the raw `link_capabilities`,
   `link_status`, `link_control` and `link_capabilities2` registers, decoded
   `max_speed`, `max_width`, `current_speed`, `current_width` (speed codes
   1 to 6 are 2.5 to 64 GT/s), `max_gts`, `current_gts`, `supported_gts`,
   `aspm`, `link_training`, and `upstream`: the bridge whose secondary bus
   the device is on, with the same fields.
-- `msi`: `present`, `enabled`, `vectors_capable`, `vectors_enabled`,
+- `msi`: `present`, `enabled`, `vectors_capable`, `vectors_enabled`
+  (reserved codes as `vectors_capable_code`, `vectors_enabled_code`),
   `address_64bit`, `configured_by_system` (pci.hidd's MSICount). `msix`:
   `present`, `enabled`, `function_masked`, `table_size`.
-- `resizable_bar`: `status` (`ok`, `not present`, or why the extended
-  space could not be read) and `bars` with `index`, `current_size`,
-  `supported_sizes` (bytes) and the raw `capability` and `control`.
+- `intx`: `status`, `pin` (`INTA` to `INTD` or `none`), `pin_code`,
+  `line`, `disabled_by_command` (Command register bit 10), `pending`
+  (Status bit 3). These say what the registers enable, not whether a
+  driver handles the interrupts.
+- `resizable_bar`: `status` (reports before 0.3.0-r3 say `not present` for
+  `absent`) and `bars` with `index`, `size_code` (5 bits, 2^code MiB),
+  `current_size`, `supported_sizes` (bytes) and the raw `capability` and
+  `control`; an entry with an index above 5 has `status` `invalid`.
 
 ## Display timing
 
@@ -76,7 +90,15 @@ driver's `sync` of the screen's mode (`pixel_clock_hz`, `hdisp`,
 `vtotal`, `flags`, `scan`, `description`, `source`), `refresh_mhz` derived
 from them (millihertz; interlaced modes count fields, double-scanned modes
 half), and `measured`: frames counted by the display (VBlankCount) over
-about half a second, ABIv1 drivers that count frames only. `modes` lists
+about a second, ABIv1 drivers that count frames only: `frames`,
+`interval_ms`, `edge_aligned` (the interval starts and ends on a change of
+the counter), `refresh_mhz`, `uncertainty_mhz`. Reports before 0.3.0-r3
+counted over half a second without alignment, one frame of error. A
+display shows one screen, so only the frontmost screen of each display is
+measured; the others have `status` `not_shown`. `screen_shown_unknown`
+marks a count taken while a private screen, not inspected, lay in front;
+it is not compared with the mode. `flags` 0 is shown as "no flags set":
+some drivers never set them. `modes` lists
 the distinct timings the driver offers with the same fields and
 `pixel_formats`.
 
@@ -104,7 +126,10 @@ values the finding was computed from. Codes of the consistency checks:
 `PCIE_LINK_LIMITED_BY_PORT`, `PCIE_LINK_NARROWER`, `PCIE_LINK_SLOWER`,
 `MSI_AND_MSIX_ENABLED`, `REBAR_SIZE_NOT_SUPPORTED`, `REBAR_SIZE_DIFFERS`,
 `GFX_MEMORY_ADDRESSABLE_ABOVE_TOTAL`, `GFX_MEMORY_INCONSISTENT`,
-`MEMORY_DIFFERS_FROM_REFERENCE`, `IDENTICAL_ADAPTERS`. A lower link speed
+`MEMORY_DIFFERS_FROM_REFERENCE`, `IDENTICAL_ADAPTERS`,
+`MODE_NAME_REFRESH_DIFFERS`, `PCI_CONFIG_INVALID`. After a clock unit
+error `REFRESH_MISMATCH` compares the count with the corrected rate: the
+unit can explain the scale and leave a difference. A lower link speed
 or width is `info`: cards slow the link when idle, and slots limit it.
 
 ## Sensor entries

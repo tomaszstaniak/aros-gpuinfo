@@ -195,7 +195,8 @@ static void check_pci(const gj *r, gj *w)
     {
         const gj *drv = gj_get(d, "drivers");
         n++;
-        if ((!drv || !drv->count) && !gj_get_s(d, "owner") && gj_get_s(d, "kind_basis"))
+        if ((!drv || !drv->count) && !gj_get_s(d, "owner") && gj_get_s(d, "kind") &&
+            !strcmp(gj_get_s(d, "kind"), "virtual"))
             warn(w, "ADAPTER_UNCLAIMED", "info", gj_get_s(d, "address"),
                  "No driver declares the emulated display device at %s (%s). Some drivers for virtual hardware do "
                  "not declare their PCI device; the screen can still come from it.", nz(gj_get_s(d, "address"), "?"),
@@ -740,8 +741,8 @@ static void summary(gj *r, gj *sum)
         gj_push(sum, gj_strf("Adapter %s: %s %s%s%s%s%s", nz(gj_get_s(d, "address"), "?"),
                              nz(gj_get_s(d, "vendor_name"), nz(gj_get_s(d, "vendor_id"), "?")),
                              nz(gj_get_s(d, "product_name"), nz(gj_get_s(d, "product_id"), "?")),
-                             gj_get_s(d, "kind_basis") ? " (virtual)" : "",
-                             dn ? ", driven by " : (gj_get_s(d, "owner") ? ", owner " : ", no driver"),
+                             gj_get_s(d, "kind") && !strcmp(gj_get_s(d, "kind"), "virtual") ? " (virtual)" : "",
+                             dn ? ", driven by " : (gj_get_s(d, "owner") ? ", owner " : ", no driver declares it"),
                              dn ? dn : nz(gj_get_s(d, "owner"), ""), link));
     }
     if (list && !list->count)

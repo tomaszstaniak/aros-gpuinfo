@@ -168,31 +168,90 @@ static void link_changes(struct cmp *c, const char *subject, const gj *x, const 
                "another slot or a changed board setting");
 }
 
+static const gj *bar_at(const gj *dev, long long idx)
+{
+    const gj *x;
+    for (x = gj_get(dev, "bars") ? gj_get(dev, "bars")->first : NULL; x; x = x->next)
+    {
+        long long i = -1;
+        if (gj_get_i(x, "index", &i) && i == idx)
+            return x;
+    }
+    return NULL;
+}
+
+static const gj *rebar_at(const gj *dev, long long idx)
+{
+    const gj *x;
+    for (x = gj_path(dev, "resizable_bar.bars") ? gj_path(dev, "resizable_bar.bars")->first : NULL; x; x = x->next)
+    {
+        long long i = -1;
+        if (gj_get_i(x, "index", &i) && i == idx)
+            return x;
+    }
+    return NULL;
+}
+
+static void bar_size(char *buf, size_t len, const gj *b, const char *key)
+{
+    long long v = 0;
+    if (b && gj_get_i(b, key, &v))
+        gi_format_bytes(buf, len, v);
+    else
+        snprintf(buf, len, "(absent)");
+}
+
+/* Every BAR either report has, in both directions */
 static void bar_changes(struct cmp *c, const char *subject, const gj *x, const gj *y)
 {
-    const gj *bx, *by;
-    for (bx = gj_get(x, "bars") ? gj_get(x, "bars")->first : NULL; bx; bx = bx->next)
+    long long idx;
+    for (idx = 0; idx < 6; idx++)
     {
-        long long ix = -1, sx = 0, sy = -1;
-        char label[32], a[32], b[32];
-        gj_get_i(bx, "index", &ix);
-        gj_get_i(bx, "size", &sx);
-        for (by = gj_get(y, "bars") ? gj_get(y, "bars")->first : NULL; by; by = by->next)
-        {
-            long long iy = -2;
-            gj_get_i(by, "index", &iy);
-            if (iy == ix)
-                gj_get_i(by, "size", &sy);
-        }
-        if (sy != sx)
-        {
-            snprintf(label, sizeof(label), "BAR %lld size", ix);
-            gi_format_bytes(a, sizeof(a), sx);
-            if (sy >= 0)
-                gi_format_bytes(b, sizeof(b), sy);
-            change(c, "adapters", subject, label, a, sy >= 0 ? b : "(absent)",
+        const gj *bx = bar_at(x, idx), *by = bar_at(y, idx), *rx = rebar_at(x, idx), *ry = rebar_at(y, idx);
+        char label[48], a[32], b[32];
+        if (!bx && !by && !rx && !ry)
+            continue;
+        snprintf(label, sizeof(label), "BAR %lld size", idx);
+        bar_size(a, sizeof(a), bx, "size");
+        bar_size(b, sizeof(b), by, "size");
+        if (strcmp(a, b))
+            change(c, "adapters", subject, label, a, b,
                    "an address window: firmware settings such as Resizable BAR or Above 4G decoding change it");
+        if (bx && by)
+        {
+            snprintf(label, sizeof(label), "BAR %lld type", idx);
+            field(c, "adapters", subject, bx, by, "kind", label);
+            snprintf(label, sizeof(label), "BAR %lld prefetchable", idx);
+            field(c, "adapters", subject, bx, by, "prefetchable", label);
+            snprintf(label, sizeof(label), "BAR %lld 64-bit", idx);
+            field(c, "adapters", subject, bx, by, "address_64bit", label);
+            if (gj_get_s(bx, "bus_address") && gj_get_s(by, "bus_address") &&
+                strcmp(gj_get_s(bx, "bus_address"), gj_get_s(by, "bus_address")))
+            {
+                snprintf(label, sizeof(label), "BAR %lld address", idx);
+                change(c, "adapters", subject, label, gj_get_s(bx, "bus_address"), gj_get_s(by, "bus_address"),
+                       "minor: firmware places the windows anew after hardware or setting changes");
+            }
         }
+        snprintf(label, sizeof(label), "Resizable BAR %lld size", idx);
+        bar_size(a, sizeof(a), rx, "current_size");
+        bar_size(b, sizeof(b), ry, "current_size");
+        if ((rx || ry) && strcmp(a, b))
+            change(c, "adapters", subject, label, a, b, "the size the Resizable BAR control selects");
+    }
+    {
+        const char *sx = gj_get_s(gj_get(x, "resizable_bar"), "status"), *sy = gj_get_s(gj_get(y, "resizable_bar"), "status");
+        /* "not present" in reports before 0.3.0-r3 means "absent" */
+        if (sx && !strcmp(sx, "not present"))
+            sx = "absent";
+        if (sy && !strcmp(sy, "not present"))
+            sy = "absent";
+        if (sx && !strncmp(sx, "unknown", 7))
+            sx = "unavailable";
+        if (sy && !strncmp(sy, "unknown", 7))
+            sy = "unavailable";
+        if (sx && sy && strcmp(sx, sy))
+            change(c, "adapters", subject, "Resizable BAR", sx, sy, NULL);
     }
 }
 

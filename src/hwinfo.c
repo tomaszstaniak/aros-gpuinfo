@@ -13,19 +13,21 @@
 /*** PCI Express ************************************************************/
 
 /* Link speed codes of the Link Capabilities/Status registers (PCIe base
-   specification, 7.5.3.6 and 7.5.3.8): 1 = 2.5 GT/s ... 6 = 64 GT/s */
+   specification, 7.5.3.6 and 7.5.3.8): 1 = 2.5 GT/s ... 6 = 64 GT/s.
+   Named by generation, not by specification version: 2.5 GT/s is the
+   same in PCIe 1.0 and 1.1. */
 static const struct
 {
     const char *generation, *gts;
 } speeds[] =
 {
     { NULL, NULL },
-    { "PCIe 1.1", "2.5" },
-    { "PCIe 2.0", "5.0" },
-    { "PCIe 3.0", "8.0" },
-    { "PCIe 4.0", "16.0" },
-    { "PCIe 5.0", "32.0" },
-    { "PCIe 6.0", "64.0" },
+    { "Gen1", "2.5" },
+    { "Gen2", "5.0" },
+    { "Gen3", "8.0" },
+    { "Gen4", "16.0" },
+    { "Gen5", "32.0" },
+    { "Gen6", "64.0" },
 };
 #define NSPEEDS ((int)(sizeof(speeds) / sizeof(speeds[0])))
 
@@ -65,9 +67,9 @@ void gi_pcie_link_text(char *buf, size_t len, int speed, int width)
 {
     const char *g = gi_pcie_generation(speed);
     if (g && gi_pcie_width_valid(width))
-        snprintf(buf, len, "%s x%d", g, width);
+        snprintf(buf, len, "PCIe %s x%d", g, width);
     else if (g)
-        snprintf(buf, len, "%s, width code %d", g, width);
+        snprintf(buf, len, "PCIe %s, width code %d", g, width);
     else if (gi_pcie_width_valid(width))
         snprintf(buf, len, "speed code %d, x%d", speed, width);
     else
@@ -94,6 +96,47 @@ long long gi_refresh_mhz(unsigned long long pixclock_hz, unsigned long htotal, u
     if (flags & GI_SYNC_DBLSCAN)
         den *= 2;
     return (long long)((num + den / 2) / den);
+}
+
+/* The sync flags in words. A driver that never sets the flags leaves 0,
+   which reads the same as progressive with both polarities negative, so 0
+   is shown as "none set" rather than as negative polarity. */
+void gi_sync_flags_text(char *buf, size_t len, unsigned long f)
+{
+    if (!f)
+    {
+        snprintf(buf, len, "no flags set (progressive, polarity not stated)");
+        return;
+    }
+    snprintf(buf, len, "%s%s%s%s", (f & GI_SYNC_INTERLACED) ? "interlaced" : "progressive",
+             (f & GI_SYNC_DBLSCAN) ? ", double scan" : "",
+             (f & GI_SYNC_HSYNCPLUS) ? ", +hsync" : ", -hsync",
+             (f & GI_SYNC_VSYNCPLUS) ? ", +vsync" : ", -vsync");
+}
+
+/* The refresh rate in a driver's mode name such as "NV:1920x1080@60",
+   in whole hertz; 0 when the name carries none */
+int gi_name_refresh_hz(const char *name)
+{
+    const char *at = name ? strrchr(name, '@') : NULL;
+    int v = 0, n = 0;
+    if (!at)
+        return 0;
+    for (at++; *at >= '0' && *at <= '9' && n < 4; at++, n++)
+        v = v * 10 + (*at - '0');
+    return (n && !*at && v > 0) ? v : 0;
+}
+
+/* How far a refresh rate counted over interval_ms can be off: one frame
+   when the start and end were not on frame edges, otherwise the clock's
+   millisecond at each end. Millihertz. */
+long long gi_measure_tolerance_mhz(long long rate_mhz, long long interval_ms, int edge_aligned)
+{
+    if (interval_ms <= 0)
+        return 0;
+    if (edge_aligned)
+        return (rate_mhz * 2 + interval_ms - 1) / interval_ms + 1;
+    return (1000000LL + interval_ms - 1) / interval_ms;
 }
 
 void gi_format_mhz(char *buf, size_t len, long long mhz)

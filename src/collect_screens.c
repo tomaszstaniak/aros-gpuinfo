@@ -29,38 +29,100 @@ static const char *pixfmt_name(IPTR f)
 }
 
 #if GI_HAVE_DISPLAY_CLASS
+/* Displays already measured in this collection: a display shows one
+   screen, the frontmost of those on it, so only that one is measured */
+static OOP_Object *measured_disp[16];
+static int nmeasured;
+static int private_in_front;    /* a private screen, not inspected, lies in front */
+
+/* Wait until the frame counter moves; busy, at most limit_ms */
+static int wait_frame_edge(OOP_Object *disp, IPTR *count, long *when, long limit_ms)
+{
+    IPTR start = *count, v = 0;
+    long t0 = gi_now_ms(), t;
+    do
+    {
+        OOP_GetAttr(disp, aHidd_Display_VBlankCount, &v);
+        t = gi_now_ms();
+        if (v != start)
+        {
+            *count = v;
+            *when = t;
+            return 1;
+        }
+    } while (t - t0 < limit_ms);
+    return 0;
+}
+
 /* The refresh rate the display really runs at, from the driver's frame
-   counter over half a second. Independent of the mode figures. Drivers
-   that do not count return 0, and nothing is measured. */
+   counter over about a second, started and ended on a counter change so
+   that the error is the clock's, not a whole frame. Independent of the
+   mode figures. Drivers that do not count return 0, and nothing is
+   measured. */
 static void measure_vblank(OOP_Object *disp, gj *timing)
 {
     IPTR a = 0, b = 0;
     long t0, t1;
+    int aligned;
+    long long rate;
     gj *m;
     OOP_GetAttr(disp, aHidd_Display_VBlankCount, &a);
     if (!a)
     {
-        gj_set(timing, "measured", gi_meas_none("unavailable", "the driver does not count frames", NULL));
+        gj_set(timing, "measured", gi_meas_none("unavailable", "the driver does not count frames, or counting is "
+                                                "off (nvgfx switches it off with NOUVEAU_VBLANK=0 or after a wait "
+                                                "for a frame failed)", NULL));
         return;
     }
-    t0 = gi_now_ms();
-    Delay(25);
+    /* frames are at most 50 ms apart above 20 Hz */
+    aligned = wait_frame_edge(disp, &a, &t0, 60);
+    if (!aligned)
+        t0 = gi_now_ms();
+    Delay(50);
     OOP_GetAttr(disp, aHidd_Display_VBlankCount, &b);
-    t1 = gi_now_ms();
+    if (aligned)
+        aligned = wait_frame_edge(disp, &b, &t1, 60);
+    if (!aligned)
+    {
+        OOP_GetAttr(disp, aHidd_Display_VBlankCount, &b);
+        t1 = gi_now_ms();
+    }
     m = gj_set_obj(timing, "measured");
-    gj_set_str(m, "source", "display frame counter (VBlankCount) over about 0.5 s");
+    gj_set_str(m, "source", "display frame counter (VBlankCount) over about 1 s");
     gj_set_int(m, "frames", (long long)(ULONG)(b - a));
     gj_set_int(m, "interval_ms", t1 - t0);
+    gj_set_bool(m, "edge_aligned", aligned);
     if (t1 > t0 && b > a)
     {
+        rate = (long long)((unsigned long long)(ULONG)(b - a) * 1000000ull / (unsigned long long)(t1 - t0));
         gj_set_str(m, "status", "ok");
-        gj_set_int(m, "refresh_mhz", (long long)((unsigned long long)(ULONG)(b - a) * 1000000ull / (unsigned long long)(t1 - t0)));
+        gj_set_int(m, "refresh_mhz", rate);
+        gj_set_int(m, "uncertainty_mhz", gi_measure_tolerance_mhz(rate, t1 - t0, aligned));
     }
     else
     {
         gj_set_str(m, "status", "unavailable");
         gj_set_str(m, "reason", "the counter did not advance");
     }
+}
+
+static void measure_once(OOP_Object *disp, gj *timing, int front)
+{
+    int i;
+    for (i = 0; i < nmeasured; i++)
+        if (measured_disp[i] == disp)
+        {
+            gj_set(timing, "measured", gi_meas_none("not_shown", "a screen in front of it is shown on this display",
+                                                    NULL));
+            return;
+        }
+    if (nmeasured < 16)
+        measured_disp[nmeasured++] = disp;
+    measure_vblank(disp, timing);
+    /* the count belongs to whatever the display shows; a private screen in
+       front may be that, so this screen's mode is not compared with it */
+    if (!front && private_in_front && gj_get(timing, "measured"))
+        gj_set_bool(gj_get(timing, "measured"), "screen_shown_unknown", 1);
 }
 #endif
 
@@ -155,7 +217,7 @@ static void add_screen(struct gi_coll *c, gj *list, struct scr_info *si, int fro
             if (modeid != (ULONG)INVALID_ID && gj_get(e, "timing"))
             {
                 gi_collect_mode_sync(dm, modeid, gj_get(e, "timing"), "display mode enumerator (GetMode)");
-                measure_vblank(disp, gj_get(e, "timing"));
+                measure_once(disp, gj_get(e, "timing"), front);
             }
         }
 #else
@@ -191,6 +253,10 @@ void gi_collect_screens(struct gi_coll *c)
     ULONG lock;
     int n = 0, i;
 
+#if GI_HAVE_DISPLAY_CLASS
+    nmeasured = 0;
+    private_in_front = 0;
+#endif
     /* Names first, under the public screen list lock */
     def = LockPubScreen(NULL);
     pubs = LockPubScreenList();
@@ -237,6 +303,9 @@ void gi_collect_screens(struct gi_coll *c)
             gj *e = gj_push(list, gj_obj());
             gj_set(e, "title", si[i].title[0] ? gj_str(si[i].title) : gj_null());
             gj_set_str(e, "status", "private screen, not inspected");
+#if GI_HAVE_DISPLAY_CLASS
+            private_in_front = 1;
+#endif
             continue;
         }
         add_screen(c, list, &si[i], si[i].s == front);

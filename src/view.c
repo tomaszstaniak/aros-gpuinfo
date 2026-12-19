@@ -251,7 +251,8 @@ static void pcie_rows(struct out *o, const gj *p)
     if (up && gj_get_s(up, "status") && !strcmp(gj_get_s(up, "status"), "ok"))
         link_row(o, 2, "Upstream port", up, nz(gj_get_s(up, "address"), NULL));
     else if (up)
-        row(o, 2, 1, "Upstream port", nz(gj_get_s(up, "address"), NULL), "%s", nz(gj_get_s(up, "status"), "?"));
+        row(o, 2, 1, "Upstream port", nz(gj_get_s(up, "address"), NULL), "%s%s%s", nz(gj_get_s(up, "status"), "?"),
+            gj_get_s(up, "reason") ? ": " : "", nz(gj_get_s(up, "reason"), ""));
 }
 
 static void irq_rows(struct out *o, const gj *d)
@@ -262,7 +263,9 @@ static void irq_rows(struct out *o, const gj *d)
         long long vc = 0, ve = 0;
         gj_get_i(m, "vectors_capable", &vc);
         gj_get_i(m, "vectors_enabled", &ve);
-        if (gj_is_true(gj_get(m, "present")))
+        if (gj_get_s(m, "status") && !strcmp(gj_get_s(m, "status"), "invalid"))
+            row(o, 1, 1, "MSI", "capability", "invalid: %s", nz(gj_get_s(m, "reason"), ""));
+        else if (gj_is_true(gj_get(m, "present")))
             row(o, 1, 0, "MSI", "capability", "%s, %lld of %lld vectors%s", gj_is_true(gj_get(m, "enabled")) ?
                 "enabled" : "supported, not enabled", ve, vc, gj_is_true(gj_get(m, "address_64bit")) ? ", 64-bit" : "");
         else
@@ -272,11 +275,28 @@ static void irq_rows(struct out *o, const gj *d)
     {
         long long ts = 0;
         gj_get_i(x, "table_size", &ts);
-        if (gj_is_true(gj_get(x, "present")))
+        if (gj_get_s(x, "status") && !strcmp(gj_get_s(x, "status"), "invalid"))
+            row(o, 1, 1, "MSI-X", "capability", "invalid: %s", nz(gj_get_s(x, "reason"), ""));
+        else if (gj_is_true(gj_get(x, "present")))
             row(o, 1, 0, "MSI-X", "capability", "%s, table of %lld vectors%s", gj_is_true(gj_get(x, "enabled")) ?
                 "enabled" : "supported, not enabled", ts, gj_is_true(gj_get(x, "function_masked")) ? ", masked" : "");
         else
             row(o, 1, 0, "MSI-X", "capability", "not supported");
+    }
+    if ((x = gj_get(d, "intx")) && gj_get_s(x, "status"))
+    {
+        long long line = 0;
+        const char *pin = gj_get_s(x, "pin");
+        gj_get_i(x, "line", &line);
+        if (strcmp(gj_get_s(x, "status"), "ok"))
+            row(o, 1, 1, "Line interrupt", "Interrupt Pin and Line", "%s%s%s", gj_get_s(x, "status"),
+                gj_get_s(x, "reason") ? ": " : "", nz(gj_get_s(x, "reason"), ""));
+        else if (pin && !strcmp(pin, "none"))
+            row(o, 1, 0, "Line interrupt", "Interrupt Pin", "no pin: the device uses no line interrupt");
+        else
+            row(o, 1, 0, "Line interrupt", "Interrupt Pin, Line and Command", "%s, line %lld, %s%s", nz(pin, "?"),
+                line, gj_is_true(gj_get(x, "disabled_by_command")) ? "disabled in the Command register" :
+                "not disabled in the Command register", gj_is_true(gj_get(x, "pending")) ? ", pending" : "");
     }
 }
 
@@ -288,7 +308,9 @@ static void rebar_rows(struct out *o, const gj *rb)
         return;
     if (!st || strcmp(st, "ok"))
     {
-        row(o, 1, st && !strcmp(st, "not present") ? 0 : 1, "Resizable BAR", NULL, "%s", nz(st, "?"));
+        int absent = st && (!strcmp(st, "absent") || !strcmp(st, "not present"));
+        row(o, 1, absent ? 0 : 1, "Resizable BAR", NULL, "%s%s%s", absent ? "not supported by the device" : nz(st, "?"),
+            gj_get_s(rb, "reason") ? ": " : "", nz(gj_get_s(rb, "reason"), ""));
         return;
     }
     for (b = gj_get(rb, "bars") ? gj_get(rb, "bars")->first : NULL; b; b = b->next)
@@ -296,6 +318,12 @@ static void rebar_rows(struct out *o, const gj *rb)
         long long idx = 0, cur = 0;
         char sz[32], sup[200] = "";
         size_t k = 0;
+        if (gj_get_s(b, "status") && !strcmp(gj_get_s(b, "status"), "invalid"))
+        {
+            row(o, 1, 1, "Resizable BAR", "extended capability", "invalid entry: %s (control %s)",
+                nz(gj_get_s(b, "reason"), ""), nz(gj_get_s(b, "control"), "?"));
+            continue;
+        }
         gj_get_i(b, "index", &idx);
         gj_get_i(b, "current_size", &cur);
         gi_format_bytes(sz, sizeof(sz), cur);
@@ -358,7 +386,7 @@ static void sec_adapters(const gj *r, struct out *o)
             row(o, 1, 0, "Board", "pci.ids", "%s%s%s", nz(gj_get_s(d, "subsystem_vendor_name"), ""),
                 gj_get_s(d, "subsystem_name") ? ", " : "", nz(gj_get_s(d, "subsystem_name"), ""));
         if (gj_get_s(d, "kind"))
-            row(o, 1, 0, "Kind", "by PCI vendor ID", "%s%s%s", gj_get_s(d, "kind"),
+            row(o, 1, 0, "Kind", "by PCI IDs", "%s%s%s", gj_get_s(d, "kind"),
                 gj_get_s(d, "kind_basis") ? ": " : "", nz(gj_get_s(d, "kind_basis"), ""));
         srow(o, 1, d, "pci_express", "PCI Express", NULL);
         pcie_rows(o, gj_get(d, "pcie"));
@@ -400,8 +428,8 @@ static void sec_adapters(const gj *r, struct out *o)
 
 static void timing_row(struct out *o, int level, const char *label, const gj *m)
 {
-    long long w = 0, h = 0, pc = 0, ht = 0, vt = 0, rr = 0;
-    char hz[32] = "", clk[32];
+    long long w = 0, h = 0, pc = 0, ht = 0, vt = 0, rr = 0, fl = 0;
+    char hz[32] = "", clk[32], scan[80];
     gj_get_i(m, "hdisp", &w);
     gj_get_i(m, "vdisp", &h);
     gj_get_i(m, "pixel_clock_hz", &pc);
@@ -410,8 +438,13 @@ static void timing_row(struct out *o, int level, const char *label, const gj *m)
     if (gj_get_i(m, "refresh_mhz", &rr) && rr > 0)
         gi_format_mhz(hz, sizeof(hz), rr);
     gi_format_hz(clk, sizeof(clk), (unsigned long long)(pc < 0 ? 0 : pc));
+    /* from the number, so older reports get today's wording */
+    if (gj_get_i(m, "flags", &fl))
+        gi_sync_flags_text(scan, sizeof(scan), (unsigned long)fl);
+    else
+        snprintf(scan, sizeof(scan), "%s", nz(gj_get_s(m, "scan"), "?"));
     row(o, level, 0, label, nz(gj_get_s(m, "description"), NULL), "%lldx%lld%s%s, clock %s (%lld Hz), total %lldx%lld, %s",
-        w, h, hz[0] ? " @ " : "", hz, clk, pc, ht, vt, nz(gj_get_s(m, "scan"), "?"));
+        w, h, hz[0] ? " @ " : "", hz, clk, pc, ht, vt, scan);
 }
 
 static void mode_rows(struct out *o, const gj *modes)
@@ -538,15 +571,20 @@ static void sec_screens(const gj *r, struct out *o)
             row(o, 1, 1, "Mode timing", NULL, "%s", nz(gj_get_s(gj_get(t, "sync"), "reason"), "unavailable"));
         {
             const gj *m = gj_get(t, "measured");
-            long long mr = 0, fr = 0, iv = 0;
+            long long mr = 0, fr = 0, iv = 0, un = 0;
             if (m && gj_get_i(m, "refresh_mhz", &mr) && mr > 0)
             {
-                char hz[32];
+                char hz[32], pm[32] = "";
                 gj_get_i(m, "frames", &fr);
                 gj_get_i(m, "interval_ms", &iv);
                 gi_format_mhz(hz, sizeof(hz), mr);
+                if (!gj_get_i(m, "uncertainty_mhz", &un))
+                    un = gi_measure_tolerance_mhz(mr, iv, 0);
+                if (un > 0)
+                    gi_format_mhz(pm, sizeof(pm), un);
                 row(o, 1, 0, "Measured refresh", "display frame counter, independent of the mode figures",
-                    "%s (%lld frames in %lld ms)", hz, fr, iv);
+                    "%s%s%s (%lld frames in %lld ms%s)", hz, pm[0] ? " +/- " : "", pm, fr, iv,
+                    gj_is_true(gj_get(m, "edge_aligned")) ? ", from frame edge to frame edge" : "");
             }
             else if (m)
                 row(o, 1, 1, "Measured refresh", NULL, "%s", nz(gj_get_s(m, "reason"), "unavailable"));

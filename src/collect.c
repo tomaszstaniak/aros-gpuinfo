@@ -289,6 +289,22 @@ void gi_set_incident(gj *report, const struct gi_incident *inc)
 #undef NOTE
 }
 
+/* When the sensor values were read: a window that reads them again keeps
+   the rest of the snapshot, so the two times differ */
+static void stamp_sensors(gj *report, long duration_ms)
+{
+    gj *s = gj_get(report, "sensors");
+    time_t t = time(NULL);
+    struct tm *tm = localtime(&t);
+    char when[32];
+    if (!s)
+        return;
+    if (tm && strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", tm))
+        gj_put(s, "read_at", gj_str(when));
+    if (duration_ms >= 0)
+        gj_put(s, "read_duration_ms", gj_int(duration_ms));
+}
+
 gj *gi_collect(const struct gi_options *opts, gi_progress_fn progress, void *ud)
 {
     struct gi_coll c;
@@ -333,6 +349,7 @@ gj *gi_collect(const struct gi_options *opts, gi_progress_fn progress, void *ud)
         steps[i].fn(&c);
         gi_log_step(&c, steps[i].name, c.step_status, gi_now_ms() - t0, c.step_note);
     }
+    stamp_sensors(c.report, -1);
 
     gj_set_int(cap, "duration_ms", gi_now_ms() - start);
     gj_set_bool(cap, "relations_supported", c.relations);
@@ -353,7 +370,11 @@ gj *gi_collect_sensors(void)
     c.light = 1;
     c.hidd_version = gi_resident_version("hiddclass.hidd", &c.hidd_revision);
     c.relations = c.hidd_version > 1 || (c.hidd_version == 1 && c.hidd_revision >= 3);
-    gi_collect_hw(&c);
+    {
+        long t0 = gi_now_ms();
+        gi_collect_hw(&c);
+        stamp_sensors(c.report, gi_now_ms() - t0);
+    }
     s = gj_get(c.report, "sensors") ? gj_clone(gj_get(c.report, "sensors")) : NULL;
     gj_free(c.report);
     gj_free(c.log);

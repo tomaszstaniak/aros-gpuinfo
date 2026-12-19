@@ -76,8 +76,9 @@ static struct
     gj *snap;               /* the snapshot shown; never NULL after start */
     char snap_origin[360];  /* "Collected 17:20:43" or "Opened RAM:x.json" */
     int secmap[MAX_ENTRIES], cardmap[MAX_ENTRIES], nsec, cursec, curcard;
-    int sens_auto, sens_ticks;
+    int sens_auto, sens_ticks, sens_period;  /* period in 250 ms ticks; 8 = 2 s */
     Object *menuAuto;
+    int snap_local;         /* 1: collected on this computer; 0: opened from a file, kept as it was */
     struct gi_incident incident;
     const char *entry;
     /* collection in another process */
@@ -364,11 +365,18 @@ static void show_snapshot(void)
                notes == 1 ? "" : "s", gj_get(G.snap, "probe") ? "" : " Passive: no OpenGL was used.");
 }
 
-static void replace_snapshot(gj *r, const char *origin)
+static void busy_buttons(void);
+
+/* local: collected here. A report opened from a file is another
+   computer's or another moment's: its sensors are not read again and no
+   render test is added to it. */
+static void replace_snapshot(gj *r, const char *origin, int local)
 {
     gj_free(G.snap);
     G.snap = r;
+    G.snap_local = local;
     snprintf(G.snap_origin, sizeof(G.snap_origin), "%s", origin);
+    busy_buttons();
     show_snapshot();
 }
 
@@ -390,11 +398,11 @@ static void arm_timer(void)
 static void busy_buttons(void)
 {
     set(G.btnCollect, MUIA_Disabled, G.collecting || G.probing);
-    set(G.btnProbe, MUIA_Disabled, G.collecting);
+    set(G.btnProbe, MUIA_Disabled, G.collecting || (!G.snap_local && !G.probing));
     if (G.dTest)
     {
-        set(G.dTest, MUIA_Disabled, G.collecting || G.probing);
-        set(G.dAll, MUIA_Disabled, G.collecting || G.probing || !MODES_SUPPORTED);
+        set(G.dTest, MUIA_Disabled, G.collecting || G.probing || !G.snap_local);
+        set(G.dAll, MUIA_Disabled, G.collecting || G.probing || !MODES_SUPPORTED || !G.snap_local);
         set(G.dStop, MUIA_Disabled, !G.probing);
     }
 }
@@ -426,7 +434,7 @@ static void collect_inprocess(void)
         char origin[80];
         snprintf(origin, sizeof(origin), "Collected %s (in the window's process)",
                  gj_sval(gj_path(r, "capture.time")) ? gj_sval(gj_path(r, "capture.time")) : "");
-        replace_snapshot(r, origin);
+        replace_snapshot(r, origin, 1);
     }
 }
 
@@ -502,7 +510,7 @@ static void poll_collect(void)
         char origin[80];
         snprintf(origin, sizeof(origin), "Collected %s",
                  gj_sval(gj_path(r, "capture.time")) ? gj_sval(gj_path(r, "capture.time")) : "");
-        replace_snapshot(r, origin);
+        replace_snapshot(r, origin, 1);
     }
 }
 
@@ -608,7 +616,7 @@ static void do_open(void)
         char origin[360];
         snprintf(origin, sizeof(origin), "Opened %s (captured %s)", path,
                  gj_sval(gj_path(r, "capture.time")) ? gj_sval(gj_path(r, "capture.time")) : "?");
-        replace_snapshot(r, origin);
+        replace_snapshot(r, origin, 0);
     }
 }
 
@@ -723,13 +731,37 @@ static void copy_row(void)
 static void update_sensors(int quiet)
 {
     gj *s;
+    long t0, took;
     if (G.collecting || !G.snap || !gj_get(G.snap, "pci"))
         return;
-    if (!(s = gi_collect_sensors()))
+    if (!G.snap_local)
+    {
+        if (!quiet)
+            set_status("The report shown was opened from a file, so its sensors stay as saved. "
+                       "Collect a new snapshot to read this computer's sensors.");
+        return;
+    }
+    t0 = gi_now_ms();
+    s = gi_collect_sensors();
+    took = gi_now_ms() - t0;
+    if (!s)
     {
         if (!quiet)
             set_status("The sensors could not be read.");
         return;
+    }
+    /* The window waits while the drivers answer: with a slow provider the
+       reading is spaced out so the window stays usable at least 90% of the
+       time. The menu is not changed: Zune rebuilds the whole menu strip for
+       that. */
+    if (G.sens_auto && took > 200)
+    {
+        int period = (int)(took * 10 / 250);
+        if (period > G.sens_period)
+        {
+            G.sens_period = period;
+            quiet = 0;
+        }
     }
     gj_put(G.snap, "sensors", s);
     gi_analyse(G.snap);
@@ -748,7 +780,11 @@ static void update_sensors(int quiet)
         char when[16] = "";
         if (tm)
             strftime(when, sizeof(when), "%H:%M:%S", tm);
-        set_status("%s. Sensors read again at %s.", G.snap_origin, when);
+        if (G.sens_auto && G.sens_period > 8)
+            set_status("%s. Sensors read again at %s. Reading them took %ld ms and the window waits for it, so they "
+                       "are now read every %d s.", G.snap_origin, when, took, (G.sens_period + 3) / 4);
+        else
+            set_status("%s. Sensors read again at %s.", G.snap_origin, when);
     }
 }
 
@@ -852,7 +888,7 @@ static void start_queue(const int *modes, int n, int all)
 {
     char saved[300];
     int i;
-    if (G.collecting || G.probing || n < 1)
+    if (G.collecting || G.probing || n < 1 || !G.snap_local)
         return;
     if (!save_passive(saved, sizeof(saved)))
         return;
@@ -880,6 +916,12 @@ static void start_probe(void)
     LONG ok;
     if (G.collecting || G.probing)
         return;
+    if (!G.snap_local)
+    {
+        set_status("The render test runs on this computer and is not added to an opened report. "
+                   "Collect a new snapshot first.");
+        return;
+    }
     ok = MUI_Request(G.app, G.win, 0, (CONST_STRPTR)"GPUInfo render test", (CONST_STRPTR)"_Run|_Cancel",
                      (CONST_STRPTR)"The render test opens a small window on this screen and creates its own\n"
                      "OpenGL context. It checks colours, blending, clipping, textures, resizing\n"
@@ -1557,6 +1599,7 @@ int gi_gui_run(const char *entry, const char *open)
 
     memset(&G, 0, sizeof(G));
     G.entry = entry;
+    G.sens_period = 8;
     G.cursec = GI_SEC_CARD;
     if (!(MUIMasterBase = OpenLibrary((CONST_STRPTR)MUIMASTER_NAME, 19)))
     {
@@ -1597,7 +1640,7 @@ int gi_gui_run(const char *entry, const char *open)
             char origin[340];
             gi_analyse(r);
             snprintf(origin, sizeof(origin), "Opened %s", open);
-            replace_snapshot(r, origin);
+            replace_snapshot(r, origin, 0);
         }
         else
         {
@@ -1647,9 +1690,11 @@ int gi_gui_run(const char *entry, const char *open)
                 get(G.menuAuto, MUIA_Menuitem_Checked, &on);
             G.sens_auto = on != 0;
             G.sens_ticks = 0;
+            G.sens_period = 8;
             if (G.sens_auto)
                 arm_timer();
-            set_status("%s. Sensors %s.", G.snap_origin, G.sens_auto ? "are read every 2 seconds" : "are no longer updated");
+            set_status("%s. Sensors %s.", G.snap_origin, !G.snap_local ? "are not read for an opened report" :
+                       G.sens_auto ? "are read every 2 seconds" : "are no longer updated");
             break;
         }
         case ID_SAVE: do_save(); break;
@@ -1706,7 +1751,7 @@ int gi_gui_run(const char *entry, const char *open)
             G.tpending = 0;
             poll_collect();
             poll_probe();
-            if (G.sens_auto && ++G.sens_ticks >= 8)
+            if (G.sens_auto && ++G.sens_ticks >= G.sens_period)
             {
                 G.sens_ticks = 0;
                 update_sensors(1);

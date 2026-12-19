@@ -104,13 +104,26 @@ static gj *timing_values(const struct timing *t)
     return v;
 }
 
+/* A measured rate and a rate from figures agree within the measurement's
+   own error plus 2% for rounding in the driver's figures */
+static int rates_agree(long long figures, long long measured, const gj *meas)
+{
+    long long interval = 0, un = 0, diff = figures > measured ? figures - measured : measured - figures;
+    geti(meas, "interval_ms", &interval);
+    if (!geti(meas, "uncertainty_mhz", &un) || un <= 0)
+        un = interval > 0 ? gi_measure_tolerance_mhz(measured, interval, 0) : 2000;
+    return diff <= un + figures / 50;
+}
+
 /* A refresh rate outside the plausible range: is a factor of 1000 the
-   reason? Returns 1 when reported. */
+   reason? Returns 1 when reported, with the rate the corrected clock
+   gives in *corrected (0 when no factor explains it). */
 static int unit_check(gj *w, const char *subject, const char *what, const struct timing *t, long long pixel_speed,
-                      int have_ps, long long measured)
+                      int have_ps, long long measured, const gj *meas, int name_hz, long long *corrected)
 {
     char got[48], fixed[48], ms[48];
     gj *v;
+    *corrected = 0;
     if (!t->refresh || plausible(t->refresh))
         return 0;
     v = timing_values(t);
@@ -122,15 +135,23 @@ static int unit_check(gj *w, const char *subject, const char *what, const struct
         gi_format_mhz(ms, sizeof(ms), measured);
         gj_set_str(v, "measured_refresh", ms);
     }
+    if (name_hz > 0)
+        gj_set_int(v, "mode_name_refresh_hz", name_hz);
     if (plausible(scaled_refresh(t->pc, t->htotal, t->vtotal, t->flags, 1)))
     {
-        gi_format_mhz(fixed, sizeof(fixed), scaled_refresh(t->pc, t->htotal, t->vtotal, t->flags, 1));
+        *corrected = scaled_refresh(t->pc, t->htotal, t->vtotal, t->flags, 1);
+        gi_format_mhz(fixed, sizeof(fixed), *corrected);
         gj_set_str(v, "refresh_if_clock_were_in_hz", fixed);
         {
-            char extra[200] = "";
+            char extra[300] = "";
             size_t n = 0;
-            if (measured > 0)
-                n += (size_t)snprintf(extra + n, sizeof(extra) - n, " The display counted %s.", ms);
+            /* Supporting evidence, each named for what it is. The mode
+               name is the driver's own rounded figure, not a measurement;
+               PixelSpeed comes from the same clock and proves nothing. */
+            if (measured > 0 && rates_agree(*corrected, measured, meas))
+                n += (size_t)snprintf(extra + n, sizeof(extra) - n, " The display counted %s, which agrees.", ms);
+            if (name_hz > 0 && n < sizeof(extra))
+                n += (size_t)snprintf(extra + n, sizeof(extra) - n, " The driver's mode name says %d Hz.", name_hz);
             if (have_ps && n < sizeof(extra))
                 snprintf(extra + n, sizeof(extra) - n, " DisplayInfo.PixelSpeed is %lld ns, so programs "
                          "that use it see the wrong clock too.", pixel_speed);
@@ -144,7 +165,8 @@ static int unit_check(gj *w, const char *subject, const char *what, const struct
     {
         if (plausible(scaled_refresh(t->pc, t->htotal, t->vtotal, t->flags, 0)))
         {
-            gi_format_mhz(fixed, sizeof(fixed), scaled_refresh(t->pc, t->htotal, t->vtotal, t->flags, 0));
+            *corrected = scaled_refresh(t->pc, t->htotal, t->vtotal, t->flags, 0);
+            gi_format_mhz(fixed, sizeof(fixed), *corrected);
             gj_set_str(v, "refresh_if_clock_were_divided_by_1000", fixed);
             gi_warning(w, "PIXEL_CLOCK_UNIT_SUSPECT", "error", subject, v,
                        "%s: the pixel clock %lld with %lldx%lld totals gives %s. A clock 1000 times smaller would "
@@ -187,8 +209,8 @@ static void check_screen_timing(const gj *s, gj *w)
     const char *name = nz(gj_get_s(s, "public_name"), nz(gj_get_s(s, "title"), "screen"));
     const gj *tm = gj_get(s, "timing"), *sync = gj_get(tm, "sync"), *meas = gj_get(tm, "measured");
     struct timing t;
-    long long ps = 0, measured = 0, sw = 0, sh = 0;
-    int have_ps, reported;
+    long long ps = 0, measured = 0, sw = 0, sh = 0, corrected = 0;
+    int have_ps, reported, name_hz;
     char what[120];
 
     if (!sync || (gj_get_s(sync, "status") && strcmp(gj_get_s(sync, "status"), "ok")))
@@ -196,8 +218,12 @@ static void check_screen_timing(const gj *s, gj *w)
     snprintf(what, sizeof(what), "Screen %s", name);
     read_timing(sync, &t);
     have_ps = geti(tm, "pixel_speed_ns", &ps);
-    if (meas && gj_get_s(meas, "status") && !strcmp(gj_get_s(meas, "status"), "ok"))
+    /* A count from a display that may show another screen says nothing
+       about this screen's mode */
+    if (meas && gj_get_s(meas, "status") && !strcmp(gj_get_s(meas, "status"), "ok") &&
+        !gj_is_true(gj_get(meas, "screen_shown_unknown")))
         geti(meas, "refresh_mhz", &measured);
+    name_hz = gi_name_refresh_hz(gj_get_s(sync, "description"));
 
     if (!t.have_pc || !t.pc || !t.have_totals || !t.htotal || !t.vtotal)
     {
@@ -215,30 +241,55 @@ static void check_screen_timing(const gj *s, gj *w)
                    "%s: the mode has no blanking (the totals equal the visible size), so its figures are nominal, "
                    "as with VESA and virtual displays. The %s computed from them is the driver's nominal rate.",
                    what, a);
-        unit_check(w, name, what, &t, ps, have_ps, measured);
+        unit_check(w, name, what, &t, ps, have_ps, measured, meas, name_hz, &corrected);
     }
     else
     {
         check_sync_shape(w, name, what, &t);
-        reported = unit_check(w, name, what, &t, ps, have_ps, measured);
-        /* The measured rate is independent of the driver's mode figures */
-        if (!reported && measured > 0)
+        reported = unit_check(w, name, what, &t, ps, have_ps, measured, meas, name_hz, &corrected);
+        /* The measured rate is independent of the driver's mode figures.
+           After a unit error it is compared with the corrected rate: the
+           unit may explain the scale but not all of the difference. */
+        if (measured > 0 && (!reported || corrected > 0))
         {
-            long long diff = t.refresh > measured ? t.refresh - measured : measured - t.refresh;
-            long long interval = 0, tol;
+            long long figures = reported ? corrected : t.refresh, interval = 0;
             geti(meas, "interval_ms", &interval);
-            tol = (interval > 0 ? 2000000LL / interval : 2000) + t.refresh / 50;
-            if (diff > tol)
+            if (!rates_agree(figures, measured, meas))
             {
                 char a[48], b[48];
                 gj *v = timing_values(&t);
-                gi_format_mhz(a, sizeof(a), t.refresh);
+                gi_format_mhz(a, sizeof(a), figures);
                 gi_format_mhz(b, sizeof(b), measured);
                 gj_set_str(v, "measured_refresh", b);
                 gj_set_int(v, "measured_interval_ms", interval);
-                gi_warning(w, "REFRESH_MISMATCH", "warning", name, v,
-                           "%s: the mode figures give %s, the display counted %s. One of the two is wrong, or the "
-                           "mode changed during the measurement.", what, a, b);
+                if (reported)
+                {
+                    gj_set_str(v, "refresh_with_corrected_clock", a);
+                    gi_warning(w, "REFRESH_MISMATCH", "warning", name, v,
+                               "%s: even with the clock unit corrected the mode gives %s, but the display counted "
+                               "%s. The unit explains the scale, not this difference.", what, a, b);
+                }
+                else
+                    gi_warning(w, "REFRESH_MISMATCH", "warning", name, v,
+                               "%s: the mode figures give %s, the display counted %s. One of the two is wrong, or "
+                               "the mode changed during the measurement.", what, a, b);
+            }
+        }
+        /* The driver's mode name, when it carries a rate, is its own
+           rounded figure for the same mode */
+        if (!reported && name_hz > 0 && t.refresh > 0)
+        {
+            long long nm = (long long)name_hz * 1000, diff = t.refresh > nm ? t.refresh - nm : nm - t.refresh;
+            if (diff > 1000)
+            {
+                char a[48];
+                gj *v = timing_values(&t);
+                gi_format_mhz(a, sizeof(a), t.refresh);
+                gj_set_int(v, "mode_name_refresh_hz", name_hz);
+                gj_set_str(v, "mode_name", gj_get_s(sync, "description"));
+                gi_warning(w, "MODE_NAME_REFRESH_DIFFERS", "info", name, v,
+                           "%s: the mode figures give %s, the driver's mode name %s says %d Hz.", what, a,
+                           gj_get_s(sync, "description"), name_hz);
             }
         }
     }
@@ -566,6 +617,35 @@ static void check_interrupts(const gj *d, gj *w)
     }
 }
 
+/* A structure whose registers contradict the specification: the raw
+   values stay in the report, nothing is decoded from them */
+static void invalid_one(const char *addr, const char *what, const gj *o, gj *w)
+{
+    gj *v;
+    if (!o || !gj_get_s(o, "status") || strcmp(gj_get_s(o, "status"), "invalid"))
+        return;
+    v = gj_obj();
+    gj_set_str(v, "structure", what);
+    if (gj_get_s(o, "control"))
+        gj_set_str(v, "control", gj_get_s(o, "control"));
+    gi_warning(w, "PCI_CONFIG_INVALID", "warning", addr, v, "%s: %s: %s. GPUInfo shows no values decoded from it.",
+               addr, what, nz(gj_get_s(o, "reason"), "the registers contradict the specification"));
+}
+
+static void check_config_valid(const gj *d, gj *w)
+{
+    const char *addr = nz(gj_get_s(d, "address"), "?");
+    const gj *b;
+    invalid_one(addr, "PCI Express capability", gj_get(d, "pcie"), w);
+    invalid_one(addr, "upstream port's PCI Express capability", gj_path(d, "pcie.upstream"), w);
+    invalid_one(addr, "MSI capability", gj_get(d, "msi"), w);
+    invalid_one(addr, "MSI-X capability", gj_get(d, "msix"), w);
+    invalid_one(addr, "interrupt pin", gj_get(d, "intx"), w);
+    invalid_one(addr, "Resizable BAR capability", gj_get(d, "resizable_bar"), w);
+    for (b = gj_path(d, "resizable_bar.bars") ? gj_path(d, "resizable_bar.bars")->first : NULL; b; b = b->next)
+        invalid_one(addr, "Resizable BAR entry", b, w);
+}
+
 static void check_rebar(const gj *d, gj *w)
 {
     const char *addr = nz(gj_get_s(d, "address"), "?");
@@ -575,8 +655,7 @@ static void check_rebar(const gj *d, gj *w)
         long long idx = 0, cur = 0, size = 0;
         const gj *sup = gj_get(b, "supported_sizes"), *s;
         int ok = 0;
-        geti(b, "index", &idx);
-        if (!geti(b, "current_size", &cur))
+        if (!geti(b, "index", &idx) || !geti(b, "current_size", &cur))
             continue;
         for (s = sup ? sup->first : NULL; s; s = s->next)
             if (s->type == GJ_INT && s->i == cur)
@@ -718,6 +797,7 @@ void gi_check_consistency(const gj *r, gj *w)
 
     for (d = list ? list->first : NULL; d; d = d->next)
     {
+        check_config_valid(d, w);
         check_pcie(d, w);
         check_interrupts(d, w);
         check_rebar(d, w);

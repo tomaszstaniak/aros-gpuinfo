@@ -2,7 +2,7 @@
 
 GPUInfo shows the graphics hardware of an AROS system and how the system
 uses it: each graphics card with its PCI IDs, board maker, PCI Express link
-(for example `PCIe 3.0 x16 @ PCIe 2.0 x8`), MSI and MSI-X, BARs and
+(for example `PCIe Gen3 x16 @ PCIe Gen2 x8`), MSI and MSI-X, BARs and
 Resizable BAR, the driver and its version, video memory, the display modes
 with their timing and refresh rate, sensors (temperature, fan, voltage,
 power) where a driver offers them, and manufacturer specifications from a

@@ -47,8 +47,14 @@ showing 0.
   Collect again   a new report, for example after you changed something
 
 Report menu, "Read sensors again" (Right-Amiga U) reads the sensors once
-more; "Read sensors every 2 seconds" keeps them up to date. "Copy row"
-(Right-Amiga Y, or a double-click on a row) copies one value.
+more; "Read sensors every 2 seconds" keeps them up to date. When reading
+them is slow, the window reads them less often and says so, because it
+waits while the drivers answer. "Copy
+row" (Right-Amiga Y, or a double-click on a row) copies one value.
+
+A report opened from a file stays as it was saved: its sensors are not
+read again and the render test is not added to it. "Collect again"
+returns to this computer.
 
 The Project menu also opens a saved report and compares the report shown
 with an earlier "good" one.
@@ -157,7 +163,11 @@ driver gave them. Examples:
   small
 - the PCI Express link: a lower speed than the card supports is normal
   when the card is idle; a narrower link usually comes from the slot. When
-  the port above the card supports less, GPUInfo says so.
+  the port above the card supports less, GPUInfo says so. The link is
+  named by generation (Gen3 = 8 GT/s): the speed alone cannot tell PCIe
+  1.0 from 1.1.
+- configuration registers that contradict the PCI specification are
+  reported (PCI_CONFIG_INVALID) and not decoded
 - screen bitmaps whose rows are too short for their width and format
 
 Every warning has a fixed code (for example PIXEL_CLOCK_UNIT_KHZ), so it
@@ -212,7 +222,10 @@ Known limits
   not available: AROS drivers do not publish them.
 - A measured refresh rate needs a driver that counts frames (nvgfx,
   amdgpu, vmwaresvga on mainline). Otherwise the rate is computed from
-  the mode's figures.
+  the mode's figures. The count runs for about a second and is accurate
+  to about 0.1 Hz; the report gives its error.
+- Interrupts: GPUInfo shows what the PCI registers enable (MSI, MSI-X,
+  the line interrupt), not whether a driver handles them.
 - GPU and memory clocks in use are not published by the drivers; clocks
   shown come from the reference data.
 - PCI BAR sizes are address windows, not the amount of video memory.
