@@ -41,6 +41,13 @@ esac
 for f in GPUInfo GPUInfoProbe; do
   [ -f "$build/$f" ] || { echo "Build $target first: $build/$f is missing" >&2; exit 1; }
 done
+# Only a build of the committed sources goes into an archive
+head=$(git -C "$repo" rev-parse --short HEAD)
+built=$(sed -n 's/^source=//p' "$build/BUILDINFO" 2>/dev/null)
+if [ "$built" != "$head" ]; then
+  echo "$build was built from ${built:-unknown sources}, not from $head: build $target again" >&2
+  exit 1
+fi
 name=GPUInfo-$version-r$rev-$arch
 dist=$repo/dist
 archive=$dist/$name.zip
