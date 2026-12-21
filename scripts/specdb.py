@@ -6,8 +6,9 @@
 
 check fails when a record breaks the rules in the file's header: IDs in
 the form [vvvv:dddd] or [vvvv:dddd ssss:tttt], known field names only,
-no record twice, numeric memory sizes, and at least one source line with
-an https URL per record. The file is plain text, so it can be updated
+no record twice, numeric memory sizes, a scope from the list in the file's
+header, lines GPUInfo can read whole, and at least one source line with an
+https URL per record. The file is plain text, so it can be updated
 without a new GPUInfo; run check before shipping a new version of it.
 """
 import re
@@ -15,7 +16,9 @@ import sys
 from pathlib import Path
 
 FIELDS = {'name', 'chip', 'family', 'memory_size_mib', 'memory_type', 'memory_bus_width', 'memory_bandwidth',
-          'shader_units', 'base_clock', 'boost_clock', 'memory_clock', 'board_power', 'kind', 'source'}
+          'shader_units', 'base_clock', 'boost_clock', 'memory_clock', 'board_power', 'kind', 'scope', 'source'}
+SCOPES = {'reference model', 'integrated graphics', 'shared ID', 'emulated device', 'board'}
+MAX_LINE = 1000     # GPUInfo's parser (src/specdb.c) reads lines of up to 1023 bytes
 HEAD = re.compile(r'^\[([0-9a-f]{4}):([0-9a-f]{4})(?: ([0-9a-f]{4}):([0-9a-f]{4}))?\]$')
 UNITS = {'memory_bus_width': r'^\d+ bit$', 'memory_bandwidth': r'^\d+(\.\d+)? GB/s$',
          'base_clock': r'^\d+ MHz$', 'boost_clock': r'^\d+ MHz$', 'memory_size_mib': r'^\d+$'}
@@ -25,6 +28,8 @@ def parse(path):
     records, errors, cur, version = [], [], None, None
     for n, raw in enumerate(Path(path).read_text(encoding='ascii').split('\n'), 1):
         line = raw.strip()
+        if len(raw) > MAX_LINE:
+            errors.append('%d: line of %d bytes; GPUInfo reads at most %d' % (n, len(raw), MAX_LINE))
         if line.startswith('# version '):
             version = line[10:].strip()
         if not line or line.startswith('#'):
@@ -68,6 +73,11 @@ def check(path):
             errors.append('%d: %s has no source with an https URL' % (r['line'], r['id']))
         if 'name' not in r['fields']:
             errors.append('%d: %s has no name' % (r['line'], r['id']))
+        scope = r['fields'].get('scope')
+        if scope not in SCOPES:
+            errors.append('%d: %s has scope %r; one of %s' % (r['line'], r['id'], scope, ', '.join(sorted(SCOPES))))
+        elif scope == 'board' and r['id'].count(':') != 2:
+            errors.append('%d: %s is a board record without subsystem IDs' % (r['line'], r['id']))
     for e in errors:
         print(e)
     print('%s: version %s, %d records, %d problems' % (path, version, len(records), len(errors)))

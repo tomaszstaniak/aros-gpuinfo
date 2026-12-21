@@ -362,7 +362,7 @@ gj *gi_collect(const struct gi_options *opts, gi_progress_fn progress, void *ud)
 gj *gi_collect_sensors(void)
 {
     struct gi_coll c;
-    gj *s;
+    gj *set, *drv, *x;
     memset(&c, 0, sizeof(c));
     if (!(c.report = gj_obj()))
         return NULL;
@@ -370,13 +370,37 @@ gj *gi_collect_sensors(void)
     c.light = 1;
     c.hidd_version = gi_resident_version("hiddclass.hidd", &c.hidd_revision);
     c.relations = c.hidd_version > 1 || (c.hidd_version == 1 && c.hidd_revision >= 3);
+    gj_set_obj(c.report, "virgl");     /* so the walk can record the VirGL provider */
     {
         long t0 = gi_now_ms();
         gi_collect_hw(&c);
         stamp_sensors(c.report, gi_now_ms() - t0);
     }
-    s = gj_get(c.report, "sensors") ? gj_clone(gj_get(c.report, "sensors")) : NULL;
+    if (!gj_get(c.report, "sensors"))
+    {
+        gj_free(c.report);
+        gj_free(c.log);
+        return NULL;
+    }
+    /* One consistent set: the sensor objects with their ids, which driver
+       exposes which of them, and which one carries the VirGL counters.
+       The ids belong to this reading only; gi_apply_sensor_set() maps the
+       drivers onto the snapshot's. */
+    set = gj_obj();
+    gj_put(set, "sensors", gj_clone(gj_get(c.report, "sensors")));
+    drv = gj_set_arr(set, "drivers");
+    for (x = gj_get(c.report, "drivers") ? gj_get(c.report, "drivers")->first : NULL; x; x = x->next)
+    {
+        gj *d = gj_push(drv, gj_obj());
+        gj_set(d, "id", gj_get_s(x, "id") ? gj_str(gj_get_s(x, "id")) : gj_null());
+        gj_set(d, "name", gj_get_s(x, "name") ? gj_str(gj_get_s(x, "name")) : gj_null());
+        if (gj_get(x, "pci"))
+            gj_put(d, "pci", gj_clone(gj_get(x, "pci")));
+        gj_put(d, "exposes", gj_get(x, "exposes") ? gj_clone(gj_get(x, "exposes")) : gj_arr());
+    }
+    gj_put(set, "virgl_provider", gj_path(c.report, "virgl.provider") ?
+           gj_clone(gj_path(c.report, "virgl.provider")) : gj_null());
     gj_free(c.report);
     gj_free(c.log);
-    return s;
+    return set;
 }

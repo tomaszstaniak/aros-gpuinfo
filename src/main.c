@@ -86,9 +86,13 @@ static int run_sensors(IPTR *a)
         return RETURN_ERROR;
     }
     gj_set_str(r, "schema", GI_SENSORS_SCHEMA);
-    gj_set_int(r, "schema_version", 1);
+    gj_set_int(r, "schema_version", 2);
     gj_set_str(r, "tool_version", GI_VERSION);
-    gj_put(r, "sensors", s);
+    /* the whole set: sensors, which driver exposes which, VirGL provider */
+    gj_put(r, "sensors", gj_clone(gj_get(s, "sensors")));
+    gj_put(r, "drivers", gj_clone(gj_get(s, "drivers")));
+    gj_put(r, "virgl_provider", gj_clone(gj_get(s, "virgl_provider")));
+    gj_free(s);
     text = gj_to_string(r, 2, &len);
     gj_free(r);
     if (!text)

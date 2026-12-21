@@ -167,11 +167,20 @@ static void sensors_line(const gj *r, const char *addr, struct facts *fs)
         fact(fs, "Core voltage", "driver sensor", 1, "%s", volt);
 }
 
+/* "reference", with what the record describes when the data file says */
+static const char *ref_source(const gj *ref)
+{
+    static char buf[48];
+    const char *scope = gj_get_s(ref, "scope");
+    snprintf(buf, sizeof(buf), "reference%s%s", scope ? ": " : "", scope ? scope : "");
+    return buf;
+}
+
 static void ref_fact(struct facts *fs, const gj *ref, const char *key, const char *label)
 {
     const char *v = gj_get_s(ref, key);
     if (v)
-        fact(fs, label, "reference", 1, "%s", v);
+        fact(fs, label, ref_source(ref), 1, "%s", v);
 }
 
 int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
@@ -186,7 +195,7 @@ int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
         const char *kind = gj_get_s(d, "kind");
         const char *virt = (kind && !strcmp(kind, "virtual")) ? nz(gj_get_s(d, "kind_basis"), "emulated") : NULL;
         ref = gj_path(d, "reference.fields");
-        fact(&fs, "Name", gj_get_s(d, "product_name") ? "pci.ids" : (gj_get_s(ref, "name") ? "reference" : ""),
+        fact(&fs, "Name", gj_get_s(d, "product_name") ? "pci.ids" : (gj_get_s(ref, "name") ? ref_source(ref) : ""),
              1, "%s", nz(gj_get_s(d, "product_name"), nz(gj_get_s(ref, "name"), "not in DEVS:pci.ids")));
         fact(&fs, "Vendor", gj_get_s(d, "vendor_name") ? "pci.ids" : "", 1, "%s",
              nz(gj_get_s(d, "vendor_name"), nz(gj_get_s(d, "vendor_id"), "?")));
@@ -197,7 +206,7 @@ int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
             fact(&fs, "Board", "", 0, "subsystem %s:%s not in DEVS:pci.ids", nz(gj_get_s(d, "subsystem_vendor_id"), "?"),
                  nz(gj_get_s(d, "subsystem_id"), "?"));
         if (gj_get_s(ref, "chip") || gj_get_s(ref, "family"))
-            fact(&fs, "Chip", "reference", 1, "%s%s%s", nz(gj_get_s(ref, "chip"), ""),
+            fact(&fs, "Chip", ref_source(ref), 1, "%s%s%s", nz(gj_get_s(ref, "chip"), ""),
                  gj_get_s(ref, "chip") && gj_get_s(ref, "family") ? ", " : "", nz(gj_get_s(ref, "family"), ""));
         else
             fact(&fs, "Chip", "", 0, "%s", virt ? "emulated device" : "not in the reference data");
@@ -363,15 +372,15 @@ int gi_adapter_facts(const gj *r, int index, struct gi_fact *out, int max)
     if (ref)
     {
         if (!drv && gj_get_s(ref, "memory_size_mib"))
-            fact(&fs, "Video memory", "reference", 1, "%s MiB", gj_get_s(ref, "memory_size_mib"));
+            fact(&fs, "Video memory", ref_source(ref), 1, "%s MiB", gj_get_s(ref, "memory_size_mib"));
         if (gj_get_s(ref, "memory_type") || gj_get_s(ref, "memory_bus_width"))
-            fact(&fs, "Memory", "reference", 1, "%s%s%s", nz(gj_get_s(ref, "memory_type"), ""),
+            fact(&fs, "Memory", ref_source(ref), 1, "%s%s%s", nz(gj_get_s(ref, "memory_type"), ""),
                  gj_get_s(ref, "memory_type") && gj_get_s(ref, "memory_bus_width") ? ", " : "",
                  nz(gj_get_s(ref, "memory_bus_width"), ""));
         ref_fact(&fs, ref, "memory_bandwidth", "Bandwidth");
         ref_fact(&fs, ref, "shader_units", "Shader units");
         if (gj_get_s(ref, "base_clock") || gj_get_s(ref, "boost_clock"))
-            fact(&fs, "GPU clock", "reference", 1, "%s%s%s%s", gj_get_s(ref, "base_clock") ? "base " : "",
+            fact(&fs, "GPU clock", ref_source(ref), 1, "%s%s%s%s", gj_get_s(ref, "base_clock") ? "base " : "",
                  nz(gj_get_s(ref, "base_clock"), ""), gj_get_s(ref, "boost_clock") ? ", boost " : "",
                  nz(gj_get_s(ref, "boost_clock"), ""));
         ref_fact(&fs, ref, "memory_clock", "Memory clock");

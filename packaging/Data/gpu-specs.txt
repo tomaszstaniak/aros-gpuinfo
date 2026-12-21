@@ -1,5 +1,5 @@
 # GPUInfo reference specifications
-# version 2026-12-19
+# version 2026-12-21
 #
 # Reference data, not measurements. GPUInfo shows these fields marked as
 # "reference" next to what the driver reports. A record starts with the
@@ -11,12 +11,18 @@
 #
 # Fields: name, chip, family, memory_size_mib, memory_type,
 # memory_bus_width, memory_bandwidth, shader_units, base_clock,
-# boost_clock, memory_clock, board_power, kind. Every record has at least
+# boost_clock, memory_clock, board_power, kind, scope. scope says what the
+# record describes: "reference model" (the manufacturer's reference
+# design; partner boards may differ), "integrated graphics" (the graphics
+# of a processor family), "shared ID" (several products use
+# the device ID, so only what they share is given), "emulated device", or
+# "board" (one board, by subsystem IDs). Every record has at least
 # one source line with the address of the page the values come from.
 # scripts/specdb.py check (in the source repository) checks the file.
 
 [10de:13c0]
 name: GeForce GTX 980
+scope: reference model
 chip: GM204
 family: Maxwell
 shader_units: 2048 CUDA cores
@@ -31,6 +37,7 @@ source: https://developer.nvidia.com/blog/maxwell-most-advanced-cuda-gpu-ever-ma
 
 [10de:13ba]
 name: Quadro K2200
+scope: reference model
 chip: GM107
 family: Maxwell
 shader_units: 640 CUDA cores
@@ -45,33 +52,39 @@ source: https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/
 
 [1234:1111]
 name: QEMU Standard VGA
+scope: emulated device
 kind: emulated by QEMU (Bochs display interface)
 source: https://www.qemu.org/docs/master/specs/pci-ids.html (QEMU PCI IDs), retrieved 2026-12-19
 source: https://www.qemu.org/docs/master/specs/standard-vga.html (QEMU Standard VGA), retrieved 2026-12-19
 
 [1af4:1050]
 name: virtio GPU
+scope: emulated device
 kind: paravirtual (virtio device 16; PCI device ID 0x1040 + 16)
 source: https://www.qemu.org/docs/master/specs/pci-ids.html (QEMU PCI IDs, modern virtio range), retrieved 2026-12-19
 source: https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/virtio_ids.h (VIRTIO_ID_GPU 16), retrieved 2026-12-19
 
 [1b36:0100]
 name: QXL paravirtual graphics
+scope: emulated device
 kind: paravirtual (QEMU, SPICE)
 source: https://www.qemu.org/docs/master/specs/pci-ids.html (QEMU PCI IDs: "the 0100 device ID is used for the QXL video card device"), retrieved 2026-12-19
 
 [15ad:0405]
 name: VMware SVGA II
+scope: emulated device
 kind: emulated (VMware, also QEMU -vga vmware)
 source: https://raw.githubusercontent.com/torvalds/linux/master/drivers/gpu/drm/vmwgfx/vmwgfx_drv.h (VMWGFX_PCI_ID_SVGA2 0x0405), retrieved 2026-12-19
 
 [80ee:beef]
 name: VirtualBox Graphics Adapter
+scope: emulated device
 kind: emulated (VirtualBox)
 source: https://raw.githubusercontent.com/torvalds/linux/master/drivers/gpu/drm/vboxvideo/vbox_drv.c (PCI_DEVICE(0x80ee, 0xbeef)), retrieved 2026-12-19
 
 [1013:00b8]
 name: Cirrus Logic CL-GD5446
+scope: emulated device
 kind: a real chip; QEMU emulates it (-vga cirrus), and its subsystem ID 1af4:1100 tells the emulation apart
 source: https://raw.githubusercontent.com/torvalds/linux/master/include/linux/pci_ids.h (PCI_DEVICE_ID_CIRRUS_5446 0x00b8), retrieved 2026-12-19
 source: https://www.qemu.org/docs/master/specs/pci-ids.html (1af4:1100 as the subsystem ID of hardware emulated by QEMU), retrieved 2026-12-19
@@ -81,6 +94,7 @@ source: https://www.qemu.org/docs/master/specs/pci-ids.html (1af4:1100 as the su
 
 [10de:0fc6]
 name: GeForce GTX 650
+scope: reference model
 family: Kepler
 shader_units: 384 CUDA cores
 base_clock: 1058 MHz
@@ -93,6 +107,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:11c0]
 name: GeForce GTX 660
+scope: reference model
 family: Kepler
 shader_units: 960 CUDA cores
 base_clock: 980 MHz
@@ -106,6 +121,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1189]
 name: GeForce GTX 670
+scope: reference model
 family: Kepler
 shader_units: 1344 CUDA cores
 base_clock: 915 MHz
@@ -118,6 +134,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1180]
 name: GeForce GTX 680
+scope: reference model
 chip: GK104
 family: Kepler
 shader_units: 1536 CUDA cores
@@ -132,6 +149,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1187]
 name: GeForce GTX 760
+scope: reference model
 shader_units: 1152 CUDA cores
 base_clock: 980 MHz
 boost_clock: 1033 MHz
@@ -143,6 +161,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1184]
 name: GeForce GTX 770
+scope: reference model
 shader_units: 1536 CUDA cores
 base_clock: 1046 MHz
 boost_clock: 1085 MHz
@@ -154,6 +173,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1004]
 name: GeForce GTX 780
+scope: reference model
 family: Kepler
 shader_units: 2304 CUDA cores
 base_clock: 863 MHz
@@ -167,6 +187,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1381]
 name: GeForce GTX 750
+scope: reference model
 family: Maxwell
 shader_units: 512 CUDA cores
 base_clock: 1020 MHz
@@ -180,6 +201,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1380]
 name: GeForce GTX 750 Ti
+scope: reference model
 chip: GM107
 family: Maxwell
 shader_units: 640 CUDA cores
@@ -194,6 +216,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1402]
 name: GeForce GTX 950
+scope: reference model
 shader_units: 768 CUDA cores
 base_clock: 1024 MHz
 boost_clock: 1188 MHz
@@ -205,6 +228,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1401]
 name: GeForce GTX 960
+scope: reference model
 shader_units: 1024 CUDA cores
 base_clock: 1127 MHz
 boost_clock: 1178 MHz
@@ -216,6 +240,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:13c2]
 name: GeForce GTX 970
+scope: reference model
 shader_units: 1664 CUDA cores
 base_clock: 1050 MHz
 boost_clock: 1178 MHz
@@ -228,6 +253,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:17c8]
 name: GeForce GTX 980 Ti
+scope: reference model
 family: Maxwell
 shader_units: 2816 CUDA cores
 base_clock: 1000 MHz
@@ -241,6 +267,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1d01]
 name: GeForce GT 1030
+scope: reference model
 family: Pascal
 shader_units: 384 CUDA cores
 memory_size_mib: 2048
@@ -250,6 +277,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1b80]
 name: GeForce GTX 1080
+scope: reference model
 chip: GP104
 family: Pascal
 shader_units: 2560 CUDA cores
@@ -265,6 +293,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1b81]
 name: GeForce GTX 1070
+scope: reference model
 chip: GP104
 family: Pascal
 shader_units: 1920 CUDA cores
@@ -279,6 +308,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1b06]
 name: GeForce GTX 1080 Ti
+scope: reference model
 chip: GP102
 family: Pascal
 shader_units: 3584 CUDA cores
@@ -293,6 +323,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1e04]
 name: GeForce RTX 2080 Ti
+scope: reference model
 chip: TU102
 family: Turing
 shader_units: 4352 CUDA cores
@@ -307,6 +338,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1e87]
 name: GeForce RTX 2080
+scope: reference model
 chip: TU104
 family: Turing
 shader_units: 2944 CUDA cores
@@ -321,6 +353,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:1f02]
 name: GeForce RTX 2070
+scope: reference model
 chip: TU106
 family: Turing
 shader_units: 2304 CUDA cores
@@ -335,6 +368,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:2507]
 name: GeForce RTX 3050
+scope: reference model
 family: Ampere
 memory_type: GDDR6
 source: https://www.nvidia.com/en-us/geforce/graphics-cards/30-series/rtx-3050/ (NVIDIA GeForce RTX 3050 page; its 8 GB and 6 GB variants differ in cores, clocks and bus width, so only common values are used), retrieved 2026-12-19
@@ -342,6 +376,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:2503]
 name: GeForce RTX 3060
+scope: reference model
 family: Ampere
 shader_units: 3584 CUDA cores
 base_clock: 1320 MHz
@@ -352,6 +387,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:2486]
 name: GeForce RTX 3060 Ti
+scope: reference model
 family: Ampere
 shader_units: 4864 CUDA cores
 base_clock: 1410 MHz
@@ -363,6 +399,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:2484]
 name: GeForce RTX 3070
+scope: reference model
 chip: GA104
 family: Ampere
 shader_units: 5888 CUDA cores
@@ -377,6 +414,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:2206]
 name: GeForce RTX 3080
+scope: reference model
 chip: GA102
 family: Ampere
 boost_clock: 1710 MHz
@@ -387,6 +425,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [10de:2204]
 name: GeForce RTX 3090
+scope: reference model
 chip: GA102
 family: Ampere
 shader_units: 10496 CUDA cores
@@ -405,6 +444,7 @@ source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/suppor
 
 [1002:67df]
 name: Radeon RX 470 / RX 480 / RX 570 / RX 580 / RX 590
+scope: shared ID
 chip: Polaris 10 (Linux amdgpu chip id POLARIS10)
 family: Polaris (GCN 4)
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
@@ -412,6 +452,7 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [1002:67ef]
 name: Radeon RX 460 / RX 560 / RX 550 Series
+scope: shared ID
 chip: Polaris 11 (Linux amdgpu chip id POLARIS11)
 family: Polaris (GCN 4)
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
@@ -419,12 +460,14 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [1002:67ff]
 name: Radeon RX 550 / RX 560 Series
+scope: shared ID
 family: Polaris (GCN 4)
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
 
 [1002:699f]
 name: Radeon RX 550 / RX 540 / 500 Series
+scope: shared ID
 chip: Polaris 12 (Linux amdgpu chip id POLARIS12)
 family: Polaris (GCN 4)
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
@@ -432,6 +475,7 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [1002:687f]
 name: Radeon RX Vega (RX Vega 56 / RX Vega 64)
+scope: shared ID
 chip: Vega 10 (Linux amdgpu chip id VEGA10)
 family: Vega
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
@@ -439,6 +483,7 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [1002:66af]
 name: Radeon VII
+scope: reference model
 chip: Vega 20 (Linux amdgpu chip id VEGA20)
 family: Vega
 shader_units: 3840 stream processors
@@ -452,36 +497,42 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [1002:7300]
 name: Radeon R9 Fury Series (includes R9 Fury X)
+scope: shared ID
 chip: Fiji (Linux amdgpu chip id FIJI)
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; confirms the product names and series), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
 
 [1002:67b0]
 name: Radeon R9 200 Series / R9 390 Series
+scope: shared ID
 chip: Hawaii (Linux amdgpu chip id HAWAII)
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; confirms the product names and series), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
 
 [1002:67b1]
 name: Radeon R9 200 Series / R9 390 Series
+scope: shared ID
 chip: Hawaii (Linux amdgpu chip id HAWAII)
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; confirms the product names and series), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
 
 [1002:6938]
 name: Radeon R9 200 Series / R9 380 Series
+scope: shared ID
 chip: Tonga (Linux amdgpu chip id TONGA)
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; confirms the product names and series), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
 
 [1002:6939]
 name: Radeon R9 200 Series / R9 380 Series
+scope: shared ID
 chip: Tonga (Linux amdgpu chip id TONGA)
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; confirms the product names and series), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c and https://gitlab.freedesktop.org/mesa/drm/-/blob/main/data/amdgpu.ids (Linux amdgpu PCI ID table giving the chip, and libdrm amdgpu.ids giving the product names for this device ID), retrieved 2026-12-19
 
 [1002:731f]
 name: Radeon RX 5600 XT / RX 5700 / RX 5700 XT
+scope: shared ID
 chip: Navi 10 (Linux amdgpu chip id NAVI10)
 family: RDNA
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
@@ -489,6 +540,7 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [1002:7340]
 name: Radeon RX 5500 XT / RX 5500
+scope: shared ID
 chip: Navi 14 (Linux amdgpu chip id NAVI14)
 family: RDNA
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
@@ -496,6 +548,7 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [1002:73ff]
 name: Radeon RX 6600 / RX 6600 XT
+scope: shared ID
 chip: Dimgrey Cavefish (Linux amdgpu chip id DIMGREY_CAVEFISH)
 family: RDNA 2
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
@@ -504,6 +557,7 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [1002:73df]
 name: Radeon RX 6700 XT / RX 6750 XT / RX 6700 (also RX 6800M, RX 6700M)
+scope: shared ID
 chip: Navy Flounder (Linux amdgpu chip id NAVY_FLOUNDER)
 family: RDNA 2
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
@@ -512,6 +566,7 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [1002:73bf]
 name: Radeon RX 6800 / RX 6800 XT / RX 6900 XT
+scope: shared ID
 chip: Sienna Cichlid (Linux amdgpu chip id SIENNA_CICHLID)
 family: RDNA 2
 source: https://www.amd.com/en/products/specifications/graphics.html (AMD product specifications list; values and series/architecture as listed by AMD), retrieved 2026-12-19
@@ -520,6 +575,7 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [1002:73af]
 name: Radeon RX 6900 XT
+scope: reference model
 chip: Sienna Cichlid (Linux amdgpu chip id SIENNA_CICHLID)
 family: RDNA 2
 shader_units: 5120 stream processors
@@ -534,16 +590,19 @@ source: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu
 
 [8086:0162]
 name: Intel HD Graphics 4000
+scope: integrated graphics
 source: https://www.intel.com/content/www/us/en/products/sku/65719/intel-core-i73770-processor-8m-cache-up-to-3-90-ghz/specifications.html (Intel ARK, Core i7-3770: Processor Graphics HD Graphics 4000, Device ID 0x162), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
 
 [8086:0412]
 name: Intel HD Graphics 4600 (named so for the Core i7-4770; other CPUs with this ID may name it differently)
+scope: shared ID
 source: https://www.intel.com/content/www/us/en/products/sku/75122/intel-core-i74770-processor-8m-cache-up-to-3-90-ghz/specifications.html (Intel ARK, Core i7-4770: HD Graphics 4600, Device ID 0x412), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
 
 [8086:1912]
 name: Intel HD Graphics 530
+scope: integrated graphics
 family: Gen9
 shader_units: 24 execution units
 source: https://www.intel.com/content/www/us/en/products/sku/88195/intel-core-i76700k-processor-8m-cache-up-to-4-20-ghz/specifications.html (Intel ARK, Core i7-6700K: HD Graphics 530, Device ID 0x1912), retrieved 2026-12-19
@@ -552,20 +611,24 @@ source: https://www.intel.com/content/dam/develop/external/us/en/documents/the-c
 
 [8086:5912]
 name: Intel HD Graphics 630
+scope: integrated graphics
 source: https://www.intel.com/content/www/us/en/products/sku/97129/intel-core-i77700k-processor-8m-cache-up-to-4-50-ghz/specifications.html (Intel ARK, Core i7-7700K: HD Graphics 630, Device ID 0x5912), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
 
 [8086:3e92]
 name: Intel UHD Graphics 630
+scope: integrated graphics
 source: https://www.intel.com/content/www/us/en/products/sku/126684/intel-core-i78700k-processor-12m-cache-up-to-4-70-ghz/specifications.html (Intel ARK, Core i7-8700K: UHD Graphics 630, Device ID 0x3E92), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
 
 [8086:4680]
 name: Intel UHD Graphics 770 (named so for the Core i9-12900K; other CPUs with this ID may name it differently)
+scope: shared ID
 source: https://www.intel.com/content/www/us/en/products/sku/134599/intel-core-i912900k-processor-30m-cache-up-to-5-20-ghz/specifications.html (Intel ARK, Core i9-12900K: UHD Graphics 770, Device ID 0x4680), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19
 
 [8086:9a49]
 name: Intel Iris Xe Graphics (named so for the Core i7-1185G7; other CPUs with this ID may name it differently)
+scope: shared ID
 source: https://www.intel.com/content/www/us/en/products/sku/208664/intel-core-i71185g7-processor-12m-cache-up-to-4-80-ghz-with-ipu/specifications.html (Intel ARK, Core i7-1185G7: Iris Xe Graphics, Device ID 0x9A49), retrieved 2026-12-19
 source: https://github.com/torvalds/linux/blob/master/include/drm/intel/pciids.h (Linux i915 PCI ID list), and the Intel Device ID field of the page above, retrieved 2026-12-19

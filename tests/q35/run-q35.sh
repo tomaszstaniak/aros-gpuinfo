@@ -5,7 +5,18 @@
 # GPUInfo's Shell reports in the guest and checks the JSON on the host.
 #
 #   tests/q35/run-q35.sh --disk SYSTEM.qcow2 --results-template EMPTY.img \
-#       [--build build/x86_64-abiv1] [--out DIR] [--boot-wait 150]
+#       [--build build/x86_64-abiv1] [--out DIR] [--boot-wait 150] \
+#       [--topology two|one|bridge|mixed] [--ext-source any|method|attribute]
+#
+# Topologies (std VGA at 00:01.0 as the boot display in all):
+#   two     two identical virtio GPUs, each behind its own root port
+#   one     one virtio GPU behind a root port
+#   bridge  one virtio GPU behind a PCI Express switch (root port, upstream
+#           and downstream switch port), a second one behind a root port
+#   mixed   a virtio GPU and a bochs-display (no PCI Express capability)
+#           behind root ports
+# --ext-source: which pci.hidd path must report the extended configuration
+# space: method (pci.hidd 40.14 and later), attribute (older), any.
 #
 # SYSTEM.qcow2   an AROS x86_64 ABIv1 system disk; never written
 # EMPTY.img      an empty MBR disk with one FAT32 partition labelled RESULTS
@@ -16,7 +27,7 @@ set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(CDPATH= cd -- "$here/../.." && pwd)
-disk= template= build=$repo/build/x86_64-abiv1 out= boot_wait=150
+disk= template= build=$repo/build/x86_64-abiv1 out= boot_wait=150 topology=two ext_source=any
 while [ $# -gt 0 ]; do
   case $1 in
     --disk) disk=$2; shift 2 ;;
@@ -24,13 +35,32 @@ while [ $# -gt 0 ]; do
     --build) build=$2; shift 2 ;;
     --out) out=$2; shift 2 ;;
     --boot-wait) boot_wait=$2; shift 2 ;;
+    --topology) topology=$2; shift 2 ;;
+    --ext-source) ext_source=$2; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$disk" ] && [ -f "$disk" ] || { echo "--disk: a system disk is needed" >&2; exit 2; }
 [ -n "$template" ] && [ -f "$template" ] || { echo "--results-template: an empty RESULTS disk is needed" >&2; exit 2; }
 [ -x "$build/GPUInfo" ] || { echo "$build/GPUInfo is missing; build first" >&2; exit 2; }
+case $topology in
+  two) devs="-device pcie-root-port,id=rp1,bus=pcie.0,chassis=1,slot=1 -device virtio-gpu-pci,bus=rp1
+             -device pcie-root-port,id=rp2,bus=pcie.0,chassis=2,slot=2 -device virtio-gpu-pci,bus=rp2" ;;
+  one) devs="-device pcie-root-port,id=rp1,bus=pcie.0,chassis=1,slot=1 -device virtio-gpu-pci,bus=rp1" ;;
+  bridge) devs="-device pcie-root-port,id=rp1,bus=pcie.0,chassis=1,slot=1 -device x3130-upstream,id=up1,bus=rp1
+                -device xio3130-downstream,id=dn1,bus=up1,chassis=3,slot=0 -device virtio-gpu-pci,bus=dn1
+                -device pcie-root-port,id=rp2,bus=pcie.0,chassis=2,slot=2 -device virtio-gpu-pci,bus=rp2" ;;
+  mixed) devs="-device pcie-root-port,id=rp1,bus=pcie.0,chassis=1,slot=1 -device virtio-gpu-pci,bus=rp1
+               -device pcie-root-port,id=rp2,bus=pcie.0,chassis=2,slot=2 -device bochs-display,bus=rp2" ;;
+  *) echo "--topology: two, one, bridge or mixed" >&2; exit 2 ;;
+esac
+case $ext_source in any|method|attribute) ;; *) echo "--ext-source: any, method or attribute" >&2; exit 2 ;; esac
 out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/gpuinfo-q35.XXXXXX")}
+# earlier results are never overwritten
+if [ -e "$out/results" ] || [ -e "$out/work" ]; then
+  echo "$out already holds a run (results or work); give another --out" >&2
+  exit 2
+fi
 mkdir -p "$out"
 work=$out/work
 mkdir -p "$work"
@@ -62,8 +92,7 @@ qemu-system-x86_64 -name gpuinfo-q35 -machine q35,accel=tcg -cpu qemu64 -smp 2 -
   -drive file="$work/results.img",format=raw,if=ide,index=1 \
   -vga std -global VGA.vgamem_mb=64 \
   -netdev user,id=net0 -device rtl8139,netdev=net0 \
-  -device pcie-root-port,id=rp1,bus=pcie.0,chassis=1,slot=1 -device virtio-gpu-pci,bus=rp1 \
-  -device pcie-root-port,id=rp2,bus=pcie.0,chassis=2,slot=2 -device virtio-gpu-pci,bus=rp2 \
+  $devs \
   -device qemu-xhci -device usb-tablet \
   -display none -rtc base=localtime -boot c \
   -serial file:"$work/serial.log" -qmp unix:"$work/qmp.sock",server=on,wait=off \
@@ -100,7 +129,6 @@ q quit || true
 wait $qpid 2>/dev/null || true
 trap - EXIT INT TERM
 
-rm -rf "$out/results"
 mkdir -p "$out/results"
 mcopy -s -i "$fat" ::out/ "$out/results/"
-python3 "$here/check-q35.py" "$out/results/out"
+python3 "$here/check-q35.py" "$out/results/out" "$topology" "$ext_source"

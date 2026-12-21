@@ -1339,6 +1339,82 @@ static void test_sensor_providers(void)
     gj_free(b);
 }
 
+static void test_sensor_set(void)
+{
+    gj *r, *set, *a, *b, *c;
+    const gj *x;
+    int n;
+    char *text;
+    /* The snapshot: virgl.hidd counters are sensor:0, a thermal zone sensor:1 */
+    r = mk("{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, "
+           "\"drivers\": [{\"id\": \"driver:0\", \"name\": \"virgl.hidd\", \"exposes\": [\"sensor:0\"]},"
+           "{\"id\": \"driver:1\", \"name\": \"acpi.hidd\", \"exposes\": [\"sensor:1\"]}],"
+           "\"virgl\": {\"provider\": {\"sensor\": \"sensor:0\", \"source\": \"virgl.hidd telemetry object\"}},"
+           "\"sensors\": {\"status\": \"ok\", \"objects\": ["
+           "{\"id\": \"sensor:0\", \"name\": \"virgl.hidd\", \"hardware_name\": \"VirGL client\", \"exposed_by\": [\"driver:0\"], "
+           "\"entries\": [{\"id\": \"Contexts\", \"kind\": \"reading\", \"unit_code\": 2, \"value\": 1}]},"
+           "{\"id\": \"sensor:1\", \"name\": \"acpi.hidd\", \"hardware_name\": \"Thermal zone\", \"exposed_by\": [\"driver:1\"], "
+           "\"entries\": [{\"id\": \"Temperature\", \"kind\": \"reading\", \"unit_code\": 5, \"value\": 43}]}]}}");
+    /* A later reading met the providers the other way round and numbered
+       its drivers differently */
+    set = mk("{\"drivers\": [{\"id\": \"driver:0\", \"name\": \"acpi.hidd\", \"exposes\": [\"sensor:0\"]},"
+             "{\"id\": \"driver:1\", \"name\": \"virgl.hidd\", \"exposes\": [\"sensor:1\"]}],"
+             "\"virgl_provider\": {\"sensor\": \"sensor:1\", \"source\": \"virgl.hidd telemetry object\"},"
+             "\"sensors\": {\"status\": \"ok\", \"read_at\": \"2026-12-21 13:00:00\", \"objects\": ["
+             "{\"id\": \"sensor:0\", \"name\": \"acpi.hidd\", \"hardware_name\": \"Thermal zone\", \"exposed_by\": [\"driver:0\"], "
+             "\"entries\": [{\"id\": \"Temperature\", \"kind\": \"reading\", \"unit_code\": 5, \"value\": 44}]},"
+             "{\"id\": \"sensor:1\", \"name\": \"virgl.hidd\", \"hardware_name\": \"VirGL client\", \"exposed_by\": [\"driver:1\"], "
+             "\"entries\": [{\"id\": \"Contexts\", \"kind\": \"reading\", \"unit_code\": 2, \"value\": 2}]}]}}");
+    CHECK(gi_apply_sensor_set(r, set), "sensor set applied");
+    CHECK(!strcmp(nz_s(gj_path(r, "virgl.provider.sensor")), "sensor:1"), "VirGL provider follows the reading");
+    for (x = gj_get(r, "drivers")->first; x; x = x->next)
+        if (!strcmp(gj_get_s(x, "name"), "virgl.hidd"))
+            CHECK(!strcmp(nz_s(gj_get(x, "exposes")->first), "sensor:1") && !strcmp(gj_get_s(x, "id"), "driver:0"),
+                  "virgl.hidd keeps its id and exposes the reading's VirGL object");
+    for (x = gj_path(r, "sensors.objects")->first; x; x = x->next)
+        if (!strcmp(gj_get_s(x, "name"), "virgl.hidd"))
+            CHECK(!strcmp(nz_s(gj_get(x, "exposed_by")->first), "driver:0"), "exposed_by mapped to the snapshot's driver");
+    {
+        long long g = 0;
+        gj_get_i(gj_get(r, "sensors"), "generation", &g);
+        CHECK(g == 1, "generation counted");
+    }
+    gi_analyse(r);
+    text = gi_text_report(r, NULL);
+    {
+        /* the VirGL section lists the counters, not the temperature */
+        const char *v = text ? strstr(text, "Driver counters") : NULL;
+        const char *next = v ? strstr(v, "\n\n") : NULL;
+        CHECK(v && strstr(v, "Contexts") && (!strstr(v, "Temperature") || (next && strstr(v, "Temperature") > next)),
+              "VirGL section shows the VirGL counters after the reading");
+    }
+    free(text);
+    gj_free(set);
+    gj_free(r);
+
+    /* One provider against two identical ones: one change, both ways */
+    a = mk("{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"sensors\": {\"status\": \"ok\", \"objects\": ["
+           "{\"id\": \"sensor:0\", \"hardware_name\": \"Zone\", \"class\": \"hidd.telemetry\", "
+           "\"entries\": [{\"id\": \"T\", \"kind\": \"reading\", \"unit_code\": 5, \"value\": 30, \"max\": 90}]}]}}");
+    b = mk("{\"schema\": \"gpuinfo-report\", \"schema_version\": 1, \"sensors\": {\"status\": \"ok\", \"objects\": ["
+           "{\"id\": \"sensor:0\", \"hardware_name\": \"Zone\", \"class\": \"hidd.telemetry\", "
+           "\"entries\": [{\"id\": \"T\", \"kind\": \"reading\", \"unit_code\": 5, \"value\": 30, \"max\": 90}]},"
+           "{\"id\": \"sensor:1\", \"hardware_name\": \"Zone\", \"class\": \"hidd.telemetry\", "
+           "\"entries\": [{\"id\": \"T\", \"kind\": \"reading\", \"unit_code\": 5, \"value\": 31, \"max\": 90}]}]}}");
+    c = gi_compare(a, b);
+    for (n = 0, x = gj_get(c, "changes") ? gj_get(c, "changes")->first : NULL; x; x = x->next)
+        n += !strcmp(nz_s(gj_get(x, "group")), "sensors");
+    CHECK(n == 1, "one provider -> two identical: one change");
+    gj_free(c);
+    c = gi_compare(b, a);
+    for (n = 0, x = gj_get(c, "changes") ? gj_get(c, "changes")->first : NULL; x; x = x->next)
+        n += !strcmp(nz_s(gj_get(x, "group")), "sensors");
+    CHECK(n == 1, "two identical -> one provider: one change");
+    gj_free(c);
+    gj_free(a);
+    gj_free(b);
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : "tests/fixtures";
@@ -1362,6 +1438,7 @@ int main(int argc, char **argv)
     test_config_bounds();
     test_review_cases();
     test_sensor_providers();
+    test_sensor_set();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

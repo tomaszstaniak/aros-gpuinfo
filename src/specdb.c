@@ -79,7 +79,7 @@ static void apply_records(const char *text, gj *res, int want_level, unsigned ve
     while (*p)
     {
         const char *e = line_end(p);
-        char line[300];
+        char line[1024];
         trimmed(p, e, line, sizeof(line));
         p = *e ? e + 1 : e;
         if (!line[0] || line[0] == '#')
@@ -101,7 +101,7 @@ static void apply_records(const char *text, gj *res, int want_level, unsigned ve
         if (active)
         {
             char *colon = strchr(line, ':');
-            char key[48], value[200];
+            char key[48], value[1024];
             const char *k;
             if (!colon)
                 continue;

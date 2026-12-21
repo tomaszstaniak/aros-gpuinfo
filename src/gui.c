@@ -77,8 +77,9 @@ static struct
     char snap_origin[360];  /* "Collected 17:20:43" or "Opened RAM:x.json" */
     int secmap[MAX_ENTRIES], cardmap[MAX_ENTRIES], nsec, cursec, curcard;
     int sens_auto, sens_ticks;
-    /* sensor reading in another process */
-    int sens_pending, sens_quiet;
+    /* sensor reading in another process: one at a time */
+    int sens_pending, sens_overdue, sens_quiet;
+    unsigned long snap_gen, sens_gen, probe_gen;  /* which snapshot a job belongs to */
     long sens_start;
     unsigned long sens_serial;
     char sjson[64], sdone[64];
@@ -380,6 +381,7 @@ static void replace_snapshot(gj *r, const char *origin, int local)
     gj_free(G.snap);
     G.snap = r;
     G.snap_local = local;
+    G.snap_gen++;   /* jobs started for the previous snapshot no longer write into this one */
     snprintf(G.snap_origin, sizeof(G.snap_origin), "%s", origin);
     busy_buttons();
     show_snapshot();
@@ -609,6 +611,13 @@ static void do_open(void)
 {
     char path[300], err[300];
     gj *r;
+    /* a collection or render test running belongs to the snapshot shown */
+    if (G.collecting || G.probing)
+    {
+        set_status("Wait until the %s has finished (or stop it), then open the report.",
+                   G.collecting ? "collection" : "render test");
+        return;
+    }
     if (!ask_file(G.win, "Open a GPUInfo report (.json)", 0, "", path, sizeof(path)))
         return;
     if (!(r = gi_load_report(path, err, sizeof(err))))
@@ -732,12 +741,21 @@ static void copy_row(void)
 
 /*** Sensor updates *********************************************************/
 
-/* Put newly read sensors into the snapshot shown; the rest stays */
-static void apply_sensors(gj *s, int quiet)
+/* Put a newer sensor reading into the snapshot shown, as one consistent
+   set (sensors, which driver exposes them, the VirGL provider); the rest
+   of the snapshot stays */
+static void apply_sensors(gj *set, int quiet)
 {
-    gj_put(G.snap, "sensors", s);
+    const char *at;
+    long long took = -1;
+    if (!gi_apply_sensor_set(G.snap, set))
+    {
+        if (!quiet)
+            set_status("The sensor reading could not be used.");
+        return;
+    }
     gi_analyse(G.snap);
-    if (G.cursec == GI_SEC_CARD || G.cursec == GI_SEC_SENSORS)
+    if (G.cursec == GI_SEC_CARD || G.cursec == GI_SEC_SENSORS || G.cursec == GI_SEC_VIRGL)
     {
         IPTR act = 0;
         get(G.rows, MUIA_List_Active, &act);
@@ -745,24 +763,24 @@ static void apply_sensors(gj *s, int quiet)
         if ((LONG)act >= 0)
             nnset(G.rows, MUIA_List_Active, act);
     }
-    if (!quiet)
-    {
-        const char *at = gj_sval(gj_get(s, "read_at"));
-        long long took = -1;
-        gj_get_i(s, "read_duration_ms", &took);
-        if (at && strlen(at) > 11)
-            at += 11;   /* the time of day */
-        if (took >= 0)
-            set_status("%s. Sensors read again at %s (the drivers took %lld ms).", G.snap_origin, at ? at : "?",
-                       took);
-        else
-            set_status("%s. Sensors read again at %s.", G.snap_origin, at ? at : "?");
-    }
+    if (quiet)
+        return;
+    at = gj_sval(gj_path(G.snap, "sensors.read_at"));
+    gj_get_i(gj_get(G.snap, "sensors"), "read_duration_ms", &took);
+    if (at && strlen(at) > 11)
+        at += 11;   /* the time of day */
+    if (took >= 0)
+        set_status("%s. Sensors read again at %s (the drivers took %lld ms).", G.snap_origin, at ? at : "?", took);
+    else
+        set_status("%s. Sensors read again at %s.", G.snap_origin, at ? at : "?");
 }
 
 /* Read the sensors again in a process of its own: the window keeps
-   working while the drivers answer, however long they take. A reading
-   still running is not started twice. */
+   working while the drivers answer, however long they take. Only one
+   reading runs at a time: a reading that does not finish is reported
+   after 20 s, and no other is started until it has ended, so a sensor
+   driver that never answers costs one waiting process, not one every
+   2 seconds. */
 static void update_sensors(int quiet)
 {
     char prog[300], cmd[700];
@@ -779,16 +797,18 @@ static void update_sensors(int quiet)
     if (G.sens_pending)
     {
         if (!quiet)
-            set_status("The sensors are still being read (for %ld s now).", (gi_now_ms() - G.sens_start) / 1000);
+            set_status("The sensors are still being read (for %ld s now); a new reading starts when it ends.",
+                       (gi_now_ms() - G.sens_start) / 1000);
         return;
     }
     if (!program_path(prog, sizeof(prog)))
     {
-        gj *s = gi_collect_sensors();   /* no program file to start: read here */
-        if (s)
-            apply_sensors(s, quiet);
+        gj *set = gi_collect_sensors();   /* no program file to start: read here */
+        if (set)
+            apply_sensors(set, quiet);
         else if (!quiet)
             set_status("The sensors could not be read.");
+        gj_free(set);
         return;
     }
     G.sens_serial++;
@@ -813,7 +833,9 @@ static void update_sensors(int quiet)
         return;
     }
     G.sens_pending = 1;
+    G.sens_overdue = 0;
     G.sens_quiet = quiet;
+    G.sens_gen = G.snap_gen;
     G.sens_start = gi_now_ms();
     arm_timer();
 }
@@ -823,34 +845,34 @@ static void poll_sensors(void)
     char err[300];
     const char *at;
     BPTR l;
-    gj *s;
+    gj *set;
     if (!G.sens_pending)
         return;
     if (!(l = Lock((CONST_STRPTR)G.sdone, SHARED_LOCK)))
     {
-        /* a provider that never answers: stop waiting, keep the values shown */
-        if (gi_now_ms() - G.sens_start > 20000)
+        /* say so once; keep waiting for this process to end */
+        if (!G.sens_overdue && gi_now_ms() - G.sens_start > 20000)
         {
-            G.sens_pending = 0;
+            G.sens_overdue = 1;
             at = gj_sval(gj_path(G.snap, "sensors.read_at"));
             set_status("Reading the sensors did not finish within 20 s; the values shown were read %s. A sensor "
-                       "driver may be hanging.", at ? at : "with the snapshot");
+                       "driver may be hanging; no new reading starts until this one ends.",
+                       at ? at : "with the snapshot");
         }
         return;
     }
     UnLock(l);
     G.sens_pending = 0;
     DeleteFile((CONST_STRPTR)G.sdone);
-    s = gi_load_sensors(G.sjson, err, sizeof(err));
+    set = gi_load_sensors(G.sjson, err, sizeof(err));
     DeleteFile((CONST_STRPTR)G.sjson);
-    if (s && G.snap_local)
-        apply_sensors(s, G.sens_quiet);
-    else
-    {
-        if (!s && !G.sens_quiet)
-            set_status("The sensors could not be read: %s.", err);
-        gj_free(s);
-    }
+    if (set && G.snap_local && G.sens_gen == G.snap_gen)
+        apply_sensors(set, G.sens_quiet && !G.sens_overdue);
+    else if (set && !G.sens_quiet)
+        set_status("A sensor reading ended after the report shown was replaced; it was not used.");
+    else if (!set && !G.sens_quiet)
+        set_status("The sensors could not be read: %s.", err);
+    gj_free(set);
 }
 
 /*** Incident notes **********************************************************/
@@ -941,6 +963,7 @@ static int start_mode(int mode)
         return 0;
     }
     G.probing = 1;
+    G.probe_gen = G.snap_gen;
     busy_buttons();
     set_status("Render test running (%s)...", gi_mode_label(mode));
     diag_status("Testing: %s...", gi_mode_label(mode));
@@ -1006,6 +1029,17 @@ static void finish_probe(int cancelled)
     const char *st, *ff;
     int done_mode = G.probe.mode;
     G.probing = 0;
+    if (G.probe_gen != G.snap_gen)
+    {
+        /* the report shown is another one now: the result is not its */
+        gj *scratch = gj_obj();
+        gi_probe_finish(&G.probe, scratch, cancelled);
+        gj_free(scratch);
+        G.qn = 0;
+        busy_buttons();
+        set_status("The render test ended after the report shown was replaced; its result was not added.");
+        return;
+    }
     gi_probe_finish(&G.probe, G.snap, cancelled);
     if (cancelled)
         G.qn = 0;
@@ -1423,7 +1457,7 @@ static struct NewMenu menu[] =
     { NM_TITLE, (STRPTR)"Report", NULL, 0, 0, NULL },
     { NM_ITEM, (STRPTR)"Collect again", (STRPTR)"R", 0, 0, (APTR)ID_COLLECT },
     { NM_ITEM, (STRPTR)"Read sensors again", (STRPTR)"U", 0, 0, (APTR)ID_SENS_NOW },
-    { NM_ITEM, (STRPTR)"Read sensors every 2 seconds", NULL, CHECKIT | MENUTOGGLE, 0, (APTR)ID_SENS_AUTO },
+    { NM_ITEM, (STRPTR)"Read sensors every 2 seconds", (STRPTR)"E", CHECKIT | MENUTOGGLE, 0, (APTR)ID_SENS_AUTO },
     { NM_ITEM, (STRPTR)"Incident notes...", (STRPTR)"N", 0, 0, (APTR)ID_NOTES },
     { NM_ITEM, (STRPTR)"Render test...", (STRPTR)"T", 0, 0, (APTR)ID_PROBE },
     { NM_ITEM, (STRPTR)"OpenGL diagnostics...", (STRPTR)"G", 0, 0, (APTR)ID_DIAG },

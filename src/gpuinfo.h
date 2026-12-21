@@ -186,7 +186,13 @@ int gi_save_file(const char *path, const char *data, size_t len, char *err, size
 char *gi_load_file(const char *path, size_t max, size_t *len, char *err, size_t errlen);
 gj *gi_load_report(const char *path, char *err, size_t errlen);
 #define GI_SENSORS_SCHEMA "gpuinfo-sensors"
-gj *gi_load_sensors(const char *path, char *err, size_t errlen);   /* the "sensors" object of GPUInfo SENSORS */
+gj *gi_load_sensors(const char *path, char *err, size_t errlen);   /* the whole set written by GPUInfo SENSORS */
+
+/* sensorset.c: replace a report's sensors with a newer reading (set:
+   {"sensors", "drivers": [{id, name, pci, exposes}], "virgl_provider"}),
+   keeping drivers[].exposes, exposed_by and virgl.provider consistent;
+   sensors.generation counts the readings. 1: applied */
+int gi_apply_sensor_set(gj *report, const gj *set);
 
 /* Byte count as "1536 KiB" style text */
 void gi_format_bytes(char *buf, size_t len, long long bytes);

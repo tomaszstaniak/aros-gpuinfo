@@ -145,7 +145,7 @@ gj *gi_load_sensors(const char *path, char *err, size_t errlen)
     size_t len;
     char perr[120];
     char *text = gi_load_file(path, 4u * 1024 * 1024, &len, err, errlen);
-    gj *r, *s;
+    gj *r;
     if (!text)
         return NULL;
     r = gj_parse(text, len, perr, sizeof(perr));
@@ -156,9 +156,7 @@ gj *gi_load_sensors(const char *path, char *err, size_t errlen)
         gj_free(r);
         return NULL;
     }
-    s = gj_clone(gj_get(r, "sensors"));
-    gj_free(r);
-    return s;
+    return r;
 }
 
 gj *gi_load_report(const char *path, char *err, size_t errlen)

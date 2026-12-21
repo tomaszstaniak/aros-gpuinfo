@@ -540,7 +540,7 @@ static void compare_environment(struct cmp *c, const gj *g, const gj *b)
 /* A provider's identity: maker, class, what it measures, and for several
    identical providers their order among those with the same identity
    (providers carry no serial number, so order is all that tells them apart) */
-static void sensor_key(const gj *list, const gj *s, char *buf, size_t len)
+static void sensor_key_ex(const gj *list, const gj *s, char *buf, size_t len, int always)
 {
     const gj *mon = gj_get(s, "monitors"), *x;
     char base[160], other[160];
@@ -558,20 +558,27 @@ static void sensor_key(const gj *list, const gj *s, char *buf, size_t len)
             nth = total;
         total++;
     }
-    if (total > 1)
+    /* for pairing the number is always there, so one provider pairs with
+       the first of two; in labels only when there are several */
+    if (total > 1 || always)
         snprintf(buf, len, "%s #%d", base, nth + 1);
     else
         snprintf(buf, len, "%s", base);
+}
+
+static void sensor_key(const gj *list, const gj *s, char *buf, size_t len)
+{
+    sensor_key_ex(list, s, buf, len, 0);
 }
 
 static const gj *sensor_match(const gj *from, const gj *s, const gj *to)
 {
     char k[200], ky[200];
     const gj *y;
-    sensor_key(from, s, k, sizeof(k));
+    sensor_key_ex(from, s, k, sizeof(k), 1);
     for (y = to ? to->first : NULL; y; y = y->next)
     {
-        sensor_key(to, y, ky, sizeof(ky));
+        sensor_key_ex(to, y, ky, sizeof(ky), 1);
         if (!strcmp(k, ky))
             return y;
     }
