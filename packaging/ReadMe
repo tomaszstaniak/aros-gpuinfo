@@ -182,10 +182,12 @@ Reference data
 --------------
 Data/gpu-specs.txt beside the program holds manufacturer specifications
 (chip, memory type and bus width, clocks, shader count) for some cards.
-These values are marked "reference": they describe the model, and a board
-can differ. GPUInfo never takes the amount of video memory from a BAR
-size. The file is plain text and can be extended; its header explains the
-format.
+These values are marked "reference" with what the record describes: a
+reference model, integrated graphics, a device ID several products share
+(then only what they share is given), an emulated device, or one board. A
+board can differ from the reference model. GPUInfo never takes the amount
+of video memory from a BAR size. The file is plain text and can be
+extended; its header explains the format.
 
 
 What is in a report

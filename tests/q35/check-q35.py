@@ -59,17 +59,20 @@ def main():
     if topo == 'mixed':
         bochs = [x for x in devs if x['vendor_id'] == '0x1234' and x['address'] != '00:01.0']
         check(len(bochs) == 1, 'bochs-display found behind a root port')
-        check(len(bochs) == 1 and bochs[0].get('pcie', {}).get('status') == 'absent' and not bochs[0].get('pci_express'),
-              'bochs-display: no PCI Express capability, link absent')
+        # behind a root port QEMU gives it a PCI Express capability; its IDs
+        # are those of std VGA, so the two are identical adapters by ID
+        check(len(bochs) == 1 and bochs[0].get('pcie', {}).get('status') == 'ok',
+              'bochs-display behind a root port: PCI Express link read')
     codes = [w['code'] for w in r.get('warnings', [])]
-    check(('IDENTICAL_ADAPTERS' in codes) == (topo in ('two', 'bridge')), 'IDENTICAL_ADAPTERS only with identical cards')
+    check(('IDENTICAL_ADAPTERS' in codes) == (topo != 'one'), 'IDENTICAL_ADAPTERS exactly when two cards share IDs')
     check('PCI_CONFIG_INVALID' not in codes, 'no PCI_CONFIG_INVALID')
     s = json.loads((d / 'sensors.json').read_text())
     check(s.get('schema') == 'gpuinfo-sensors' and 'read_at' in s.get('sensors', {}) and 'drivers' in s,
           'SENSORS gives the sensor set with its read time and drivers')
     card = (d / 'card.txt').read_text()
     links = [l for l in card.split('\n') if 'Bus interface' in l and 'PCIe Gen1 x1 @ PCIe Gen1 x1' in l]
-    check(len(links) == VIRTIO[topo], 'card view shows the link of each virtio GPU')
+    want = len([x for x in devs if x.get('pcie', {}).get('status') == 'ok'])
+    check(len(links) == want and want >= VIRTIO[topo], 'card view shows the link of each PCI Express card')
     print('%d failed' % len(failures))
     return 1 if failures else 0
 

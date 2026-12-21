@@ -3,8 +3,10 @@
 
     scripts/specdb.py check [packaging/Data/gpu-specs.txt]
     scripts/specdb.py list  [packaging/Data/gpu-specs.txt]
+    scripts/specdb.py urls  [packaging/Data/gpu-specs.txt]   (network)
 
-check fails when a record breaks the rules in the file's header: IDs in
+urls asks every source address once and lists those that do not answer
+with a page (it does not compare the values with the page). check fails when a record breaks the rules in the file's header: IDs in
 the form [vvvv:dddd] or [vvvv:dddd ssss:tttt], known field names only,
 no record twice, numeric memory sizes, a scope from the list in the file's
 header, lines GPUInfo can read whole, and at least one source line with an
@@ -84,12 +86,36 @@ def check(path):
     return 1 if errors else 0
 
 
+def urls(path):
+    import urllib.request
+    seen, bad = {}, 0
+    for r in parse(path)[1]:
+        for src in r['sources']:
+            m = re.search(r'https://\S+', src)
+            if not m or m.group(0) in seen:
+                continue
+            url = m.group(0)
+            try:
+                req = urllib.request.Request(url, method='GET', headers={'User-Agent': 'gpuinfo-specdb-check'})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    seen[url] = resp.status
+            except Exception as e:  # noqa: BLE001 - every failure is reported
+                seen[url] = getattr(e, 'code', None) or type(e).__name__
+            if seen[url] != 200:
+                bad += 1
+                print('%s  %s (%s)' % (seen[url], url, r['id']))
+    print('%d addresses, %d did not answer with a page' % (len(seen), bad))
+    return 1 if bad else 0
+
+
 def main():
     op = sys.argv[1] if len(sys.argv) > 1 else 'check'
     path = sys.argv[2] if len(sys.argv) > 2 else str(Path(__file__).resolve().parent.parent /
                                                        'packaging/Data/gpu-specs.txt')
     if op == 'check':
         return check(path)
+    if op == 'urls':
+        return urls(path)
     if op == 'list':
         for r in parse(path)[1]:
             print(r['id'], r['fields'].get('name', '?'))

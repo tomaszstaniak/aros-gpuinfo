@@ -13,8 +13,8 @@
 #   one     one virtio GPU behind a root port
 #   bridge  one virtio GPU behind a PCI Express switch (root port, upstream
 #           and downstream switch port), a second one behind a root port
-#   mixed   a virtio GPU and a bochs-display (no PCI Express capability)
-#           behind root ports
+#   mixed   a virtio GPU and a bochs-display behind root ports; the
+#           bochs-display carries std VGA's IDs and, there, a PCI Express link
 # --ext-source: which pci.hidd path must report the extended configuration
 # space: method (pci.hidd 40.14 and later), attribute (older), any.
 #

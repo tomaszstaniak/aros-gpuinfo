@@ -40,7 +40,7 @@ A measured value is an object:
 | `drivers` | graphics drivers in the hardware tree: `id`, `name`, `version` (of the resident module), `hardware_name`, `class`, `driver_name`, `windowed`, `device_path`, `memory` (measurements), `pci` with `pci_link` (`relation` or `aHW_Device`), `displays` (ABIv1, each with `modes`), `modes` (ABIv11), `screens`, `exposes` |
 | `screens` | public screens: size, `depth`, `mode_id`, `mode_name`, `monitor`, `pixel_format`, `bytes_per_pixel`, `bytes_per_row`, `bitmap_width`, `bitmap_height`, `timing`, `driver`, `driver_name`, `display` |
 | `monitors` | Intuition's monitor objects: `name`, `driver_name`, `manufacturer`, `memory_size` |
-| `sensors` | `status`, `read_at` (local time of the reading; the window can read the sensors again later than `capture.time`), `read_duration_ms` (only for such a later reading), `association_method`, `objects`: `id`, `name`, `hardware_name`, `class`, `monitors` (what the provider says it measures), `association` (`relation` or `none`), `exposed_by`, `entries` |
+| `sensors` | `status`, `generation` (how many times the window read the sensors again; absent in a fresh report), `read_at` (local time of the reading; the window can read the sensors again later than `capture.time`), `read_duration_ms` (only for such a later reading), `association_method`, `objects`: `id`, `name`, `hardware_name`, `class`, `monitors` (what the provider says it measures), `association` (`relation` or `none`), `exposed_by`, `entries` |
 | `components` | `loaded` (libraries and HIDD modules in memory with their version), `files` (graphics files on disk with size, date and `$VER`) |
 | `probe` | the render test in the current settings, when it ran: `status` (`pass`, `fail`, `no_context`, `incomplete`), `mode` (`system`), `env_system`, `env_set_for_test`, `env_seen_by_mesa` (the scan-out variables in ENV:, set for the test, and as `GetVar()` returns them in the test process), `scope`, GL strings and limits of the test's own context, `scanout` and `scanout_at_end` (`query`, `gallium_library`, `active`, `buffers`, `on_plane`, `swaps`, `no_wait`, from gallium.library 26.1 or later), `tests` (`name`, `stage`, `result` `pass`, `fail`, `skip` or `inconclusive`, `detail`, `expected`, `actual`, `at`; `resize-cycles` has `steps`, `frame-time` has `frame_ms_avg`, `frame_ms_min`, `frame_ms_max`, `frame_ms_p95` and `ms_per_frame`), `journal`, `virgl_status_after` |
 | `probe_modes` | the render test in other modes, each shaped like `probe` with `mode` `scanout3`, `scanout2` or `off`; one entry per mode |
@@ -127,7 +127,16 @@ values the finding was computed from. Codes of the consistency checks:
 `MSI_AND_MSIX_ENABLED`, `REBAR_SIZE_NOT_SUPPORTED`, `REBAR_SIZE_DIFFERS`,
 `GFX_MEMORY_ADDRESSABLE_ABOVE_TOTAL`, `GFX_MEMORY_INCONSISTENT`,
 `MEMORY_DIFFERS_FROM_REFERENCE`, `IDENTICAL_ADAPTERS`,
-`MODE_NAME_REFRESH_DIFFERS`, `PCI_CONFIG_INVALID`, `IDENTICAL_SENSOR_PROVIDERS`. After a clock unit
+`MODE_NAME_REFRESH_DIFFERS`, `PCI_CONFIG_INVALID`, `IDENTICAL_SENSOR_PROVIDERS`.
+
+## Sensor readings
+
+`GPUInfo SENSORS` writes `"schema": "gpuinfo-sensors"`, `schema_version` 2
+(1 in 0.3.0-r4, with `sensors` only): `sensors` as in the report, `drivers`
+(`id`, `name`, `pci`, `exposes`) and `virgl_provider`. Ids are numbered by
+that reading; the window maps its drivers onto the report's by name, PCI
+devices and order and replaces the sensors, every driver's `exposes`, the
+objects' `exposed_by` and `virgl.provider` together. After a clock unit
 error `REFRESH_MISMATCH` compares the count with the corrected rate: the
 unit can explain the scale and leave a difference. A lower link speed
 or width is `info`: cards slow the link when idle, and slots limit it.

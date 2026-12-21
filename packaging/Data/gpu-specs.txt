@@ -223,7 +223,7 @@ boost_clock: 1188 MHz
 memory_type: GDDR5
 memory_bus_width: 128 bit
 memory_bandwidth: 105.6 GB/s
-source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-960/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19
+source: https://www.nvidia.com/en-us/geforce/900-series/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19
 source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
 
 [10de:1401]
@@ -235,7 +235,7 @@ boost_clock: 1178 MHz
 memory_type: GDDR5
 memory_bus_width: 128 bit
 memory_bandwidth: 112 GB/s
-source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-960/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19
+source: https://www.nvidia.com/en-us/geforce/900-series/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19
 source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
 
 [10de:13c2]
@@ -248,7 +248,7 @@ memory_size_mib: 4096
 memory_type: GDDR5
 memory_bus_width: 256 bit
 memory_bandwidth: 224 GB/s
-source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-960/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19; bandwidth computed from 7.0 Gbps x 256 bit / 8
+source: https://www.nvidia.com/en-us/geforce/900-series/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19; bandwidth computed from 7.0 Gbps x 256 bit / 8
 source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
 
 [10de:17c8]
@@ -262,7 +262,7 @@ memory_size_mib: 6144
 memory_type: GDDR5
 memory_bus_width: 384 bit
 memory_bandwidth: 336 GB/s
-source: https://www.nvidia.com/en-us/geforce/graphics-cards/geforce-gtx-960/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19; bandwidth computed from 7.0 Gbps x 384 bit / 8
+source: https://www.nvidia.com/en-us/geforce/900-series/ (NVIDIA GeForce GTX 900 Series page with reference specifications of GTX 980 Ti, 970, 960 and 950), retrieved 2026-12-19; bandwidth computed from 7.0 Gbps x 384 bit / 8
 source: https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html (NVIDIA driver 580.95.05 README, supported products list; device ID and name), retrieved 2026-12-19
 
 [10de:1d01]

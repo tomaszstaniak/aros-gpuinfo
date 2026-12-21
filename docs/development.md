@@ -17,6 +17,7 @@
 | `tests/q35` | GPUInfo on a QEMU q35 machine with PCI Express devices |
 | `tests/sensors` | GPUInfoTestSensors, a telemetry provider for test machines |
 | `scripts/specdb.py` | checks `packaging/Data/gpu-specs.txt` |
+| `tests/packaging` | checks that `scripts/package.sh` packs only a complete build of the committed sources |
 
 ## Building
 
@@ -29,11 +30,18 @@ Set the compilers and SDKs in the environment or in `local.env` (copy
 | `GPUINFO_V11_CC`, `GPUINFO_V11_SDK` | GCC 10.5 for AROS x86_64 ABIv11 and the ABIv11 2026.09 SDK (`Development`) |
 
 ```
-scripts/build.sh host-tests       # portable parts, with sanitizers, and the reference data check
+scripts/build.sh host-tests       # portable parts with sanitizers, the reference data check, the packaging check
 scripts/build.sh x86_64-abiv1     # build/x86_64-abiv1/GPUInfo, GPUInfoProbe and GPUInfoTestSensors
 scripts/build.sh x86_64-abiv11
 scripts/package.sh x86_64-abiv1 1 # dist/GPUInfo-<version>-r1-aros-x86_64-abiv1-pc.zip
 ```
+
+`build.sh` removes `build/<target>/BUILDINFO` first, builds into
+`build/<target>.new` and replaces the outputs only after everything has
+built; `BUILDINFO` then names the full commit, the number of package inputs
+that differ from it (`scripts/source-state.sh`) and the SHA-256 of both
+binaries. `package.sh` packs only when that record exists, names HEAD with
+no change, the binaries match it and the package inputs equal HEAD.
 
 The build refuses a compiler or SDK of the other ABI. ABIv11 builds pass
 `-Wno-pointer-sign` because that SDK declares `CONST_STRPTR` as unsigned; the
@@ -71,8 +79,30 @@ of an empty FAT32 disk labelled RESULTS; the guest signals the end on its
 serial port. It needs qemu-system-x86_64, mtools and python3.
 
 ```
-tests/q35/run-q35.sh --disk aros-v1.qcow2 --results-template results-empty.img --out /tmp/q35
+tests/q35/run-q35.sh --disk aros-v1.qcow2 --results-template results-empty.img --out /tmp/q35-two
+tests/q35/run-q35.sh ... --topology bridge --ext-source attribute --out /tmp/q35-bridge
 ```
+
+Topologies: `two` (two identical virtio GPUs, each behind a root port),
+`one`, `bridge` (one GPU behind a PCI Express switch), `mixed` (a virtio GPU
+and a bochs-display, which has std VGA's IDs and behind a root port a PCI
+Express link, so two different cards share IDs). `--ext-source`
+requires the extended configuration space to be reported by pci.hidd's
+method (`method`, pci.hidd 40.14 and later) or by the attribute
+(`attribute`, older). An `--out` that already holds a run is refused.
+
+## Tests for each release
+
+| Environment | Every release |
+|---|---|
+| Host tests (`scripts/build.sh host-tests`) | yes |
+| ABIv1 with softpipe (pool v1 slot), the archive | yes |
+| ABIv11 with softpipe (pool v11 slot), the archive | yes |
+| ABIv1 with VirGL (pool v1-3 or v1-4), the archive: Shell reports, render test, window, sensors | yes |
+| q35 topologies `two`, `one`, `bridge`, `mixed` | yes |
+| GPUInfoTestSensors: slow, hanging (several minutes with reading every 2 seconds), wrong units, disappearing, identical | yes |
+| A second VirGL slot with another VirGL version | larger changes |
+| Physical cards | when available |
 
 ## Sensors on a test machine
 

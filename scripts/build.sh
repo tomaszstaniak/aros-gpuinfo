@@ -22,7 +22,8 @@ if [ "$target" = host-tests ]; then
   (cd "$repo/src" && $cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
      -I. $portable ../tests/host/test_host.c -o "$out/test_host")
   "$out/test_host" "$repo/tests/fixtures" || exit 1
-  python3 "$repo/scripts/specdb.py" check "$repo/packaging/Data/gpu-specs.txt"
+  python3 "$repo/scripts/specdb.py" check "$repo/packaging/Data/gpu-specs.txt" || exit 1
+  "$repo/tests/packaging/test-package.sh"
   exit $?
 fi
 
