@@ -32,7 +32,7 @@ that one process only; ENV: and ENVARC: stay as they are.
 The monitoring window reads temperature, power, voltage, fan, video memory,
 the PCI Express link, processor load and free memory over time and draws them
 on one time axis. It also measures how late a task wakes up, which shows when
-the whole system stops for a moment, for how long, and which task was running.
+the whole system stops for a moment, for how long, and which task was seen then.
 Sessions go into a CSV file while they run.
 
 ## Download
