@@ -41,6 +41,7 @@ showing 0.
                   make it happen again; this goes into the report
   Render test...  an optional OpenGL test (see below)
   OpenGL...       the OpenGL diagnostics window (see below)
+  Monitor...      readings over time, with graphs (see below)
   Copy            copies the section shown to the clipboard
   Save...         saves the report. A name ending in .json saves the JSON
                   file, .txt the text, any other name both files.
@@ -66,7 +67,7 @@ choose a section or a row (the line under the rows shows the chosen row in
 full), and the underlined letter presses a button while no button has the
 focus. Every action is also in the menus with a Right-Amiga shortcut: R
 collect again, U read sensors, E read sensors every 2 seconds, N notes, T
-render test, G OpenGL diagnostics, Y copy row, C copy section, S save, O
+render test, G OpenGL diagnostics, M monitoring, Y copy row, C copy section, S save, O
 open, D compare, Q quit.
 
 
@@ -97,10 +98,90 @@ Using it from a Shell
                                      only that program gets the setting
   GPUInfo COMPARE=good.json WITH=bad.json
                                      what changed between two reports
+  GPUInfo MONITOR CSV=RAM:gpu.csv    readings over time (see Monitoring)
   GPUInfo GUI                        the window
 
-Return codes: 0 done, 5 COMPARE found differences, 10 a file could not be
-read or written, 20 no report could be made.
+Return codes: 0 done, 5 COMPARE found differences or a CSV file has rows
+missing, 10 a file could not be read or written, 20 no report could be
+made.
+
+
+Monitoring
+----------
+Monitor... opens a window that reads the card and the system again and
+again and draws each reading as a graph, all on one time axis. Nothing is
+measured before you press Start.
+
+What is read, where the system has it:
+
+  - how late a task runs after the moment it asked for (wake-up delay)
+  - processor load, free memory, task switches per second
+  - GPU temperature, board power, core voltage, fan speed
+  - video memory used
+  - PCI Express generation and width in use
+  - frames shown per second, counted by the display driver
+  - the counters of the VirGL driver and their increase per second
+
+A reading that is not available says why. It is never shown as 0. GPU
+load, GPU clock and memory clock are not available on any AROS driver yet.
+
+  Card            which card's readings are shown
+  Read every      250 ms to 5 seconds. A sensor that needs long for an
+                  answer is read less often than that.
+  Graphs show     30 seconds to 1 hour. The last hour is kept in memory.
+  Pause           stops measuring for a while; the graphs show a gap
+  Reset statistics  minimum, maximum, average and delays start again
+  Mark event      notes this moment in the graphs and in the file.
+                  Ctrl+Alt+M does the same in any program, also in a
+                  full-screen game.
+  Record to       with the box ticked, every reading also goes into this
+                  CSV file while the session runs. Tick it before Start.
+                  An existing file is kept; the new one gets a number.
+  Save CSV...     saves the history in memory as one file
+  Save set...     saves a new drawer with the report, the history and a
+                  summary, for example to send it to somebody
+
+Click in a graph, or use the left and right arrow keys, to see all values
+at that moment. The list at the bottom shows the largest delays or all
+events; a click on a line moves the graphs there. The mouse wheel scrolls
+the readings.
+
+Closing the window or iconifying GPUInfo does not stop the session. Quit
+does, and completes the file first.
+
+Wake-up delay: a small task asks the timer to wake it every 10 ms and
+notes how late it really runs. When the whole system stops for a moment,
+this number shows how long. "Timer part" is the share of the delay that
+passed before the timer itself answered. If it is nearly the whole delay,
+interrupts were not handled during that time; if it is small, some other
+task kept the processor. "Running then" names the task that was running
+when the timer answered. That task is a place to start looking, not a
+proven cause. On a quiet system most delays are below 2 ms.
+
+Two readings that change at the same time need not have the same cause.
+
+From a Shell:
+
+  GPUInfo MONITOR                    a line per reading, until Ctrl-C
+  GPUInfo MONITOR INTERVAL=500 DURATION=300 CSV=Work:gpu.csv
+                                     every 500 ms for 5 minutes, into a
+                                     file
+  GPUInfo MONITOR LATENCY CSV=RAM:latency.csv
+                                     only the wake-up delays
+  GPUInfo MONITOR DURATION=600 SESSION=Work:hdmi
+                                     report, history and summary in a new
+                                     drawer
+  ADAPTER=01:00.0                    only this card
+  QUIET                              no lines; the files are written
+
+INTERVAL is in milliseconds, DURATION in seconds. Ctrl-C ends the session
+in order: the file is completed and the summary printed. Ctrl-E sets a
+mark.
+
+The CSV file is written every 3 seconds, so after a crash at most the last
+few seconds are missing. When the volume is full, measuring goes on and
+writing is tried again; the summary gives the number of rows lost. RAM: is
+gone after a crash: use a disk when you expect one.
 
 
 The render test
@@ -235,7 +316,9 @@ Known limits
   between boots.
 - Interrupts: GPUInfo shows what the PCI registers enable (MSI, MSI-X,
   the line interrupt), not whether a driver handles them.
-- GPU and memory clocks in use are not published by the drivers; clocks
-  shown come from the reference data.
+- GPU load and the GPU and memory clocks in use are not published by the
+  drivers; clocks shown come from the reference data.
+- The wake-up delay has many possible causes. It is not a measurement of
+  interrupt handling time.
 - PCI BAR sizes are address windows, not the amount of video memory.
 @LIMITS@

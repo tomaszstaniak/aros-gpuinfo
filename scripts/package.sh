@@ -32,6 +32,8 @@ base). The window needs Zune (muimaster.library 19). The render test needs
 gl.library 20 or later."
     lim="- ABIv11 2026.09 has no object relations, so its sensors cannot be tied to a
   card; they are listed as unassigned.
+- In the monitoring window sensors are listed as unassigned for the same
+  reason, and frames shown per second are not available.
 - Display (connector) details and the measured refresh rate are read on
   ABIv1 only; here the rate is computed from the mode's figures.
 - This OpenGL (Mesa 20) has no scan-out switches: the OpenGL diagnostics

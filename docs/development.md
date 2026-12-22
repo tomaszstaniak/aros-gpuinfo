@@ -10,12 +10,19 @@
 | `src/view.c`, `src/textreport.c` | rows for the window and the text report |
 | `src/compare.c` | comparison of two reports |
 | `src/gui.c` | the Zune window |
+| `src/helpobj.c` | buttons and other gadgets whose help bubble does not take the click |
+| `src/monitor.c` | monitoring without AROS: history, statistics, delay histogram, CSV, summary (tested on the host) |
+| `src/mon_delay.c` | the clock and the task that measures wake-up delays |
+| `src/mon_sources.c` | one process per kind of source (cards, sensors), so a stuck driver stops only its own readings |
+| `src/mon_engine.c`, `src/mon_file.c` | the session: a sample per interval, events, hotkey; the CSV writer |
+| `src/mon_gui.c`, `src/mon_shell.c` | the monitoring window and `GPUInfo MONITOR` |
 | `src/probe_run.c`, `src/probe/probe.c` | the render test and the code that runs it |
 | `src/compat/abiv11/include` | OOP, HIDD, PCI and telemetry headers for ABIv11 (see its README) |
 | `src/pciconf.c` | configuration space decoding behind a read callback (tested on the host with simulated registers) |
 | `tests/host`, `tests/fixtures` | host tests and synthetic reports |
 | `tests/q35` | GPUInfo on a QEMU q35 machine with PCI Express devices |
 | `tests/sensors` | GPUInfoTestSensors, a telemetry provider for test machines |
+| `tests/stall` | GPUInfoTestStall, which stops the system for a set time |
 | `scripts/specdb.py` | checks `packaging/Data/gpu-specs.txt` |
 | `tests/packaging` | checks that `scripts/package.sh` packs only a complete build of the committed sources |
 
@@ -102,6 +109,7 @@ method (`method`, pci.hidd 40.14 and later) or by the attribute
 | q35 topologies `two`, `one`, `bridge`, `mixed` | yes |
 | GPUInfoTestSensors: slow, hanging (several minutes with reading every 2 seconds), wrong units, disappearing, identical | yes |
 | A second VirGL slot with another VirGL version | larger changes |
+| Monitoring: GPUInfoTestStall DISABLE, FORBID and BUSY; a full volume; CSV on FAT, SFS and RAM:; an hour at 250 ms; an OpenGL program with and without a session | when monitoring changes |
 | Physical cards | when available |
 
 ## Sensors on a test machine
@@ -115,8 +123,25 @@ Run >NIL: GPUInfoTestSensors TWIN BADUNITS SECONDS=60   two identical objects, p
 Run >NIL: GPUInfoTestSensors DELAY=1000 SECONDS=60      every entry answers after 1 s
 Run >NIL: GPUInfoTestSensors HANG SECONDS=300           no entry ever answers
 Run >NIL: GPUInfoTestSensors VANISH=10 SECONDS=40       the object goes away after 10 s
+Run >NIL: GPUInfoTestSensors SPIKES                     a power spike of 0.3 s now and then
+Run >NIL: GPUInfoTestSensors VANISH=5 RETURN=9          gone after 5 s, back after 9 s
+Run >NIL: GPUInfoTestSensors HANGAFTER=8                answers for 8 s, then never again
 ```
 
 The objects' code is in the program: let it end by itself or with Ctrl-C.
 A HANG reading leaves the reading process waiting until the next boot, so
 use it only on a machine that is rebooted afterwards.
+
+## Stalls on a test machine
+
+`GPUInfoTestStall` (not packaged) produces delays of a known length, to check
+what monitoring reports:
+
+```
+Run >NIL: GPUInfoTestStall DISABLE MS=80 EVERY=1500 COUNT=3   interrupts off
+Run >NIL: GPUInfoTestStall FORBID MS=80 EVERY=1500 COUNT=3    task switching off
+Run >NIL: GPUInfoTestStall BUSY MS=80 EVERY=1500 COUNT=3      a busy task of high priority
+GPUInfoTestStall FILL=Work:filler MS=3000                     fills the volume for 3 s
+```
+
+DISABLE gives a timer part close to the whole delay, the other two about 1 ms.

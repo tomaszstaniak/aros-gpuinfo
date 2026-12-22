@@ -29,6 +29,12 @@ buffers) and off, shows the results side by side with what they mean, and
 starts a chosen program with one of those settings. The setting is made for
 that one process only; ENV: and ENVARC: stay as they are.
 
+The monitoring window reads temperature, power, voltage, fan, video memory,
+the PCI Express link, processor load and free memory over time and draws them
+on one time axis. It also measures how late a task wakes up, which shows when
+the whole system stops for a moment, for how long, and which task was running.
+Sessions go into a CSV file while they run, also during a full-screen game.
+
 ## Download
 
 Archives are on the [releases page](https://github.com/tomaszstaniak/aros-gpuinfo/releases):
@@ -61,6 +67,8 @@ GPUInfo SENSORS REPORT=RAM:s.json      the sensors only
 GPUInfo APP=Program SYMPTOM="what is wrong" STEPS="how" WINDOW
 GPUInfo PROBE JSON REPORT=RAM:gpu.json passive report saved, then the render test
 GPUInfo ALLMODES REPORT=RAM:gpu.txt    render test in the current settings, then scan-out 3, 2, off
+GPUInfo MONITOR INTERVAL=500 DURATION=300 CSV=Work:gpu.csv
+GPUInfo MONITOR LATENCY CSV=RAM:latency.csv
 GPUInfo START=SYS:Games/Quake/Quake SCANOUT=OFF
 GPUInfo COMPARE=good.json WITH=bad.json
 ```
@@ -79,10 +87,10 @@ Every measured value keeps the number the system gave, with its unit and
 source; a value that could not be read has a status and a reason instead.
 Sensors are tied to a card only through relations their providers declare
 (AROS hiddclass 1.3 and later), never by name or order. See
-[report format](docs/report-format.md).
+[report format](docs/report-format.md) and, for monitoring sessions,
+[CSV format](docs/monitoring-format.md).
 
 ## Licence
 
 MIT, see [LICENSE](LICENSE). `src/compat/abiv11/include` holds AROS headers
-under the AROS Public License, and the icon comes from the AROS distribution
-(see `packaging/assets/README.md`).
+under the AROS Public License.
