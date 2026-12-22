@@ -68,7 +68,8 @@ stage=$repo/build/package-$target
 rm -rf "$stage"
 mkdir -p "$stage/GPUInfo" "$dist"
 cp "$build/GPUInfo" "$build/GPUInfoProbe" "$stage/GPUInfo/"
-python3 "$repo/scripts/mkinfo.py" "$repo/packaging/assets/base-tool.info" "$stage/GPUInfo/GPUInfo.info" --stack 262144
+python3 "$repo/scripts/mkicon.py" "$repo/packaging/assets/gpuinfo.png" "$repo/packaging/assets/gpuinfo-selected.png" \
+  "$stage/GPUInfo/GPUInfo.info" --stack 262144
 cp "$repo/LICENSE" "$stage/GPUInfo/LICENSE"
 mkdir -p "$stage/GPUInfo/Data"
 cp "$repo/packaging/Data/gpu-specs.txt" "$stage/GPUInfo/Data/"
