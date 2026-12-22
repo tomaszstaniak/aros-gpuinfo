@@ -979,13 +979,12 @@ end:
     {
         char e[200];
         int bad;
-        mon_file_stop();
+        mon.csv_dropped += mon_file_stop();
         bad = mon_file_error(e, sizeof(e));
         if (bad)
         {
             snprintf(mon.status, sizeof(mon.status), "The CSV file is incomplete. %.150s", e);
-            if (!mon.csv_dropped)
-                mon.csv_dropped = 1;
+            snprintf(mon.csv_error, sizeof(mon.csv_error), "%s", e);
         }
     }
     if (timer)
@@ -1052,6 +1051,7 @@ int mon_session_start(const struct mon_config *cfg, struct Task *client, ULONG s
     mon.cfg = *cfg;
     mon.status[0] = mon.cpu_source[0] = mon.hotkey[0] = 0;
     mon.csv_dropped = 0;
+    mon.csv_error[0] = 0;
     mon.rows_seen = 0;
     mon.ncards = 0;
     mon.every[0] = mon.every[1] = 1;
@@ -1183,6 +1183,7 @@ char *mon_session_summary(size_t *len)
     i.clock = mon_clk.text;
     i.csv = mon.cfg.csv;
     i.csv_dropped = mon.csv_dropped;
+    i.csv_error = mon.csv_error;
     i.version = GI_VERSION;
     i.target = GI_TARGET;
     i.notes = notes;

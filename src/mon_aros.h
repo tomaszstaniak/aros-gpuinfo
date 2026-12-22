@@ -96,7 +96,7 @@ int mon_worker_main(const char *address);
 int  mon_file_start(const char *path, char *err, size_t len);   /* creates it; 0 and the reason on failure */
 int  mon_file_put(const char *text, size_t len);                /* never waits; 0: no room, text dropped */
 void mon_file_flush(void);
-void mon_file_stop(void);                       /* writes what is left and waits for the process */
+unsigned long mon_file_stop(void);              /* writes what is left, waits for the process; rows that did not get in */
 int  mon_file_error(char *buf, size_t len);     /* 1 and the text while writing fails */
 
 /*** The session */
@@ -118,6 +118,7 @@ struct mon_session
     volatile int state;
     volatile unsigned long rows_seen;
     unsigned long csv_dropped;
+    char csv_error[200];                /* why the file is incomplete */
     char cpu_source[96];
     char status[200];                   /* for the user, "" when all is well */
     double read_ms[MON_KINDS];

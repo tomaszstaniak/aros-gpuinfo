@@ -220,6 +220,7 @@ struct mon_session_info
     const char *card, *clock, *cpu_source, *csv, *version, *target, *notes;
     int priority;
     unsigned long csv_dropped;
+    const char *csv_error;
 };
 char *mon_summary(const struct mon_data *d, const struct mon_session_info *i, size_t *len);
 

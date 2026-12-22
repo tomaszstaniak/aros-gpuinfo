@@ -58,7 +58,9 @@ static int write_piece(void)
     ReleaseSemaphore(&F.sem);
     if (!n)
         return 1;
-    if (!(fh = Open((CONST_STRPTR)F.path, MODE_OLDFILE)))
+    /* Not MODE_OLDFILE: that gives a shared lock, and the FAT file system of
+       ABIv11 2026.09 writes only with an exclusive one */
+    if (!(fh = Open((CONST_STRPTR)F.path, MODE_READWRITE)))
     {
         set_error(IoErr(), "Cannot open");
         return 0;
@@ -217,15 +219,21 @@ void mon_file_flush(void)
         Signal(F.task, F.go_sig);
 }
 
-void mon_file_stop(void)
+/* Returns the rows that did not get into the file */
+unsigned long mon_file_stop(void)
 {
+    unsigned long left = 0;
+    size_t i;
     if (!F.parent)
-        return;
+        return 0;
     SetSignal(0, F.done_sig);
     F.quit = 1;
     Signal(F.task, F.go_sig);
     Wait(F.done_sig);
+    for (i = 0; i < F.used; i++)
+        left += F.text[i] == '\n';
     release();
+    return left;
 }
 
 int mon_file_error(char *buf, size_t len)

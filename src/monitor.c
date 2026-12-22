@@ -896,9 +896,11 @@ char *mon_summary(const struct mon_data *d, const struct mon_session_info *i, si
     line(&t, "Sampling           every %ld ms, %lu rows\n", i->interval_ms, d->total_rows);
     line(&t, "Clock              %s\n", i->clock ? i->clock : "?");
     if (i->csv && *i->csv)
-        line(&t, "CSV                %s%s\n", i->csv, i->csv_dropped ? " (incomplete, see below)" : "");
+        line(&t, "CSV                %s%s\n", i->csv, i->csv_dropped || (i->csv_error && *i->csv_error) ? " (incomplete)" : "");
     if (i->csv_dropped)
-        line(&t, "CSV rows lost      %lu (the file could not be written in time)\n", i->csv_dropped);
+        line(&t, "CSV rows lost      %lu\n", i->csv_dropped);
+    if (i->csv_error && *i->csv_error)
+        line(&t, "CSV error          %s\n", i->csv_error);
     if (i->notes && *i->notes)
         line(&t, "%s", i->notes);
 
