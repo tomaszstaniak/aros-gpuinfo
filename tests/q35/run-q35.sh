@@ -81,6 +81,8 @@ GPUInfo CARD >RESULTS:out/card.txt
 Echo "card $RC" >>RESULTS:out/rc.txt
 GPUInfo SENSORS QUIET REPORT=RESULTS:out/sensors.json
 Echo "sensors $RC" >>RESULTS:out/rc.txt
+GPUInfo MONITOR DURATION=4 QUIET CSV=RESULTS:out/monitor.csv
+Echo "monitor $RC" >>RESULTS:out/rc.txt
 Echo "GPUINFO-Q35-DONE" >SER:
 SCRIPT
 mmd -i "$fat" ::in ::in/Data

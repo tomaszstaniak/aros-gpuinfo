@@ -15,10 +15,12 @@
 #include <devices/timer.h>
 #include <dos/dostags.h>
 #include <libraries/commodities.h>
-#include <resources/processor.h>
 #include <proto/alib.h>
 #include <proto/commodities.h>
-#include <proto/processor.h>
+#ifndef GI_ABI_V11
+#include <resources/task.h>
+#include <proto/task.h>
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -27,7 +29,9 @@
 
 struct mon_session mon;
 struct Library *CxBase;
-APTR ProcessorBase;
+#ifndef GI_ABI_V11
+APTR TaskResBase;
+#endif
 
 #define ROWS (MON_HISTORY_MS / 250 + 1)
 #define ROW_SAMPLES 1024
@@ -159,36 +163,59 @@ static void system_value(const char *key, const char *label, const char *source,
 
 /*** Processor and memory ***************************************************/
 
-/* A kernel for several processors measures its load; one for a single
-   processor answers 0, which is not a measurement */
+/* A kernel for several processors. What processor.resource gives there is
+   no load: mainline counts its idle task as work, so an idle system shows
+   100 %. But the kernel measures the share of every task once a second, and
+   what the idle task of a processor did not get was used. */
+#ifndef GI_ABI_V11
+static struct Task *idle_task[16];
+static int nidle;
+
+static void find_idle_tasks(void)
+{
+    struct TaskList *l;
+    struct Task *t;
+    nidle = 0;
+    if (!(TaskResBase = OpenResource((CONST_STRPTR)"task.resource")) || !(l = LockTaskList(LTF_ALL)))
+        return;
+    while ((t = NextTaskEntry(l, LTF_ALL)) && nidle < 16)
+        if (t->tc_Node.ln_Pri == -128 && t->tc_Node.ln_Name && strstr((const char *)t->tc_Node.ln_Name, "Idle"))
+            idle_task[nidle++] = t;
+    UnLockTaskList(l, LTF_ALL);
+}
+
 static int processors_load(double *avg, double *top)
 {
-    ULONG n = 0, i;
     double sum = 0, max = 0;
-    struct TagItem q[] = { { GCIT_NumberOfProcessors, (IPTR)&n }, { TAG_DONE, 0 } };
-    if (!ProcessorBase)
-        return 0;
-    GetCPUInfo(q);
-    for (i = 0; i < n; i++)
+    int i;
+    for (i = 0; i < nidle; i++)
     {
-        ULONG load = 0;
-        struct TagItem t[] =
-        {
-            { GCIT_SelectedProcessor, i }, { GCIT_ProcessorLoad, (IPTR)&load }, { TAG_DONE, 0 }
-        };
+        ULONG use = 0;
+        struct TagItem q[] = { { TaskTag_CPUUsage, (IPTR)&use }, { TAG_DONE, 0 } };
         double p;
-        GetCPUInfo(t);
-        p = load / 4294967295.0 * 100;
+        QueryTaskTagList(idle_task[i], q);
+        p = 100 - use / 4294967295.0 * 100;
         sum += p;
         if (p > max)
             max = p;
     }
-    if (!n)
+    if (!nidle)
         return 0;
-    *avg = sum / n;
+    *avg = sum / nidle;
     *top = max;
-    return (int)n;
+    return nidle;
 }
+#else
+static void find_idle_tasks(void)
+{
+}
+
+static int processors_load(double *avg, double *top)
+{
+    (void)avg; (void)top;
+    return 0;
+}
+#endif
 
 static void read_system(double t)
 {
@@ -209,12 +236,18 @@ static void read_system(double t)
         int n = processors_load(&avg, &top);
         if (n)
         {
-            snprintf(mon.cpu_source, sizeof(mon.cpu_source), "processor.resource, %d processor%s, renewed every second",
+            snprintf(mon.cpu_source, sizeof(mon.cpu_source), "share the idle tasks did not get, %d processor%s, renewed every second",
                      n, n == 1 ? "" : "s");
             system_value("sys/cpu", "Processor load", mon.cpu_source, MON_R_CPU, MON_U_PERCENT, avg, t);
             if (n > 1)
                 system_value("sys/cpumax", "Load of the busiest processor", mon.cpu_source, MON_R_CPU, MON_U_PERCENT,
                              top, t);
+        }
+        else
+        {
+            struct mon_series *s = series("sys/cpu", "", "Processor load", "", MON_SRC_SYSTEM, MON_R_CPU, MON_U_PERCENT);
+            if (s)
+                mon_no_value(s, MON_UNAVAILABLE, "this kernel does not tell it");
         }
     }
     system_value("sys/memfree", "Free memory", "exec AvailMem", MON_R_MEMFREE, MON_U_BYTES,
@@ -540,11 +573,11 @@ static void read_shares(double t)
             memcpy(mon.cards, s->cards, sizeof(mon.cards));
         }
         ReleaseSemaphore(&s->sem);
+        /* a source that takes long is read less often */
+        mon.every[k] = mon_read_every(mon.cfg.interval_ms, mon.read_ms[k]);
         if (s->asked == s->answered)
         {
             late = 0;
-            /* a source that takes long is read less often */
-            mon.every[k] = mon_read_every(mon.cfg.interval_ms, s->read_ms);
             if (E.warned[k])
             {
                 E.warned[k] = 0;
@@ -554,7 +587,7 @@ static void read_shares(double t)
         else
         {
             age = (double)(mon_now() - s->started) / mon_clk.per_us / 1000;
-            late = age > 2000 && age > mon.cfg.interval_ms * mon.every[k] * 2;
+            late = age > 2000 && age > mon.read_ms[k] * 4;
             if (late)
             {
                 snprintf(why, sizeof(why), "no answer for %.0f s: %.80s", age / 1000, busy);
@@ -791,7 +824,7 @@ static void session_process(void)
         snprintf(mon.status, sizeof(mon.status), "%s", err);
         goto end;
     }
-    ProcessorBase = OpenResource((CONST_STRPTR)PROCESSORNAME);
+    find_idle_tasks();
     hotkey_open();
     xsig = cxport ? 1UL << cxport->mp_SigBit : 0;
     if (!mon.cfg.delay_only)

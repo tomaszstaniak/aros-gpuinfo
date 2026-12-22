@@ -7,6 +7,7 @@ TOPOLOGY is two (default), one, bridge or mixed, as in run-q35.sh; std VGA
 attribute) says which pci.hidd path must report the extended
 configuration space.
 """
+import csv
 import json
 import sys
 from pathlib import Path
@@ -27,7 +28,7 @@ def main():
     topo = sys.argv[2] if len(sys.argv) > 2 else 'two'
     ext = sys.argv[3] if len(sys.argv) > 3 else 'any'
     rc = dict(line.split() for line in (d / 'rc.txt').read_text().split('\n') if line.strip())
-    for step in ('json', 'text', 'card', 'sensors'):
+    for step in ('json', 'text', 'card', 'sensors', 'monitor'):
         check(rc.get(step) == '0', '%s report returned 0 (got %s)' % (step, rc.get(step)))
     r = json.loads((d / 'q35.json').read_text())
     devs = r['pci']['display_controllers']
@@ -73,6 +74,16 @@ def main():
     links = [l for l in card.split('\n') if 'Bus interface' in l and 'PCIe Gen1 x1 @ PCIe Gen1 x1' in l]
     want = len([x for x in devs if x.get('pcie', {}).get('status') == 'ok'])
     check(len(links) == want and want >= VIRTIO[topo], 'card view shows the link of each PCI Express card')
+    rows = list(csv.reader((d / 'monitor.csv').open()))
+    check(len({len(x) for x in rows}) == 1, 'monitoring: every CSV row has the same number of fields')
+    samples = [dict(zip(rows[0], x)) for x in rows[1:] if x[0] == 'sample' and x[4] != '0']
+    check(len(samples) >= 3, 'monitoring: %d full samples' % len(samples))
+    for x in devs:
+        has = [s_.get(x['address'] + ' PCI Express generation', '') for s_ in samples]
+        if x.get('pcie', {}).get('status') == 'ok':
+            check(has and set(has) == {'1'}, x['address'] + ': monitoring reads PCI Express generation 1 (%s)' % set(has))
+        else:
+            check(set(has) == {''}, x['address'] + ': monitoring has no PCI Express values')
     print('%d failed' % len(failures))
     return 1 if failures else 0
 

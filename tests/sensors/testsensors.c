@@ -55,11 +55,16 @@ struct sdata
     int number;     /* 1 or 2 */
 };
 
-static long now_ms(void)
+static long now_ms(void) /* since 1978 */
 {
     struct DateStamp ds;
+    long ms;
     DateStamp(&ds);
-    return ds.ds_Days * 86400000L + ds.ds_Minute * 60000L + ds.ds_Tick * 20L;
+    ms = ds.ds_Days * 86400000L + ds.ds_Minute * 60000L + ds.ds_Tick * 20L;
+    /* the system time may be set back while this runs */
+    if (ms < t_start)
+        t_start = ms;
+    return ms;
 }
 
 /* A value that moves between lo and hi with a period of about 20 s */

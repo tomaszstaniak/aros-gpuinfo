@@ -573,7 +573,7 @@ const char *mon_unit_text(int unit)
     case MON_U_MS: return "ms";
     case MON_U_PER_S: return "per s";
     case MON_U_HZ: return "Hz";
-    case MON_U_PCIE_GEN: return "generation";
+    case MON_U_PCIE_GEN: return "";         /* the label says it */
     case MON_U_LANES: return "lanes";
     default: return "";
     }
@@ -621,8 +621,10 @@ void mon_format_span(char *buf, size_t len, double ms)
 /* A source may use 2 % of the time at most: a reading of 40 ms every 2 s */
 int mon_read_every(long interval, double read_ms)
 {
-    int n = (int)ceil(read_ms * 50 / interval);
-    return n < 1 ? 1 : n > 240 ? 240 : n;
+    /* at most a twentieth of the time goes into reading, but nothing is
+       read less than about twice a minute */
+    int n = (int)ceil(read_ms * 20 / interval), most = (int)(30000 / interval);
+    return n < 1 ? 1 : n > most ? most : n;
 }
 
 /*** CSV ********************************************************************/

@@ -38,6 +38,8 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include "mon_aros.h"
+#include "mon_gui.h"
 
 #ifdef GI_ABI_V11
 #define MODES_SUPPORTED 0   /* Mesa 20 of these systems has no scan-out switches */
@@ -414,7 +416,7 @@ static void busy_buttons(void)
     }
 }
 
-static int program_path(char *buf, size_t len)
+int gi_gui_program(char *buf, size_t len)
 {
     char name[108];
     if (!NameFromLock(GetProgramDir(), (STRPTR)buf, (LONG)len))
@@ -451,7 +453,7 @@ static void start_collect(void)
     BPTR in, out;
     if (G.collecting || G.probing)
         return;
-    if (!program_path(prog, sizeof(prog)))
+    if (!gi_gui_program(prog, sizeof(prog)))
     {
         collect_inprocess();
         return;
@@ -530,7 +532,7 @@ static struct Window *intui_window(Object *win)
     return w;
 }
 
-static int ask_file(Object *win, const char *title, int save, const char *initial, char *out, size_t len)
+int gi_gui_ask_file(Object *win, const char *title, int save, const char *initial, char *out, size_t len)
 {
     struct FileRequester *fr;
     int ok = 0;
@@ -600,7 +602,7 @@ static void save_report(const gj *r, const char *path, char *msg, size_t msglen)
 static void do_save(void)
 {
     char path[300], msg[700];
-    if (!ask_file(G.win, "Save GPUInfo report (name.json, name.txt, or a name for both)", 1, "gpuinfo-report",
+    if (!gi_gui_ask_file(G.win, "Save GPUInfo report (name.json, name.txt, or a name for both)", 1, "gpuinfo-report",
                   path, sizeof(path)))
         return;
     save_report(G.snap, path, msg, sizeof(msg));
@@ -618,7 +620,7 @@ static void do_open(void)
                    G.collecting ? "collection" : "render test");
         return;
     }
-    if (!ask_file(G.win, "Open a GPUInfo report (.json)", 0, "", path, sizeof(path)))
+    if (!gi_gui_ask_file(G.win, "Open a GPUInfo report (.json)", 0, "", path, sizeof(path)))
         return;
     if (!(r = gi_load_report(path, err, sizeof(err))))
     {
@@ -801,7 +803,7 @@ static void update_sensors(int quiet)
                        (gi_now_ms() - G.sens_start) / 1000);
         return;
     }
-    if (!program_path(prog, sizeof(prog)))
+    if (!gi_gui_program(prog, sizeof(prog)))
     {
         gj *set = gi_collect_sensors();   /* no program file to start: read here */
         if (set)
@@ -1373,7 +1375,7 @@ static void do_compare(void)
 {
     char path[300], err[300];
     gj *good;
-    if (!ask_file(G.win, "Compare with a good report (.json)", 0, "", path, sizeof(path)))
+    if (!gi_gui_ask_file(G.win, "Compare with a good report (.json)", 0, "", path, sizeof(path)))
         return;
     if (!(good = gi_load_report(path, err, sizeof(err))))
     {
@@ -1402,7 +1404,7 @@ static void compare_save(void)
     char path[300], err[240];
     size_t len;
     char *text;
-    if (!G.cmp || !ask_file(G.cwin, "Save the comparison (.txt or .json)", 1, "gpuinfo-comparison.txt", path,
+    if (!G.cmp || !gi_gui_ask_file(G.cwin, "Save the comparison (.txt or .json)", 1, "gpuinfo-comparison.txt", path,
                             sizeof(path)))
         return;
     text = ends_with(path, ".json") ? gj_to_string(G.cmp, 2, &len) : gi_compare_text(G.cmp, &len);
@@ -1411,6 +1413,18 @@ static void compare_save(void)
     else
         set(G.cstatus, MUIA_Text_Contents, (IPTR)"The comparison could not be saved.");
     free(text);
+}
+
+/*** For the monitoring window ************************************************/
+
+const gj *gi_gui_report(void)
+{
+    return G.snap && G.snap_local ? G.snap : NULL;
+}
+
+void gi_gui_status(const char *text)
+{
+    set_status("%s", text);
 }
 
 /*** Building the window *****************************************************/
@@ -1461,6 +1475,7 @@ static struct NewMenu menu[] =
     { NM_ITEM, (STRPTR)"Incident notes...", (STRPTR)"N", 0, 0, (APTR)ID_NOTES },
     { NM_ITEM, (STRPTR)"Render test...", (STRPTR)"T", 0, 0, (APTR)ID_PROBE },
     { NM_ITEM, (STRPTR)"OpenGL diagnostics...", (STRPTR)"G", 0, 0, (APTR)ID_DIAG },
+    { NM_ITEM, (STRPTR)"Monitoring...", (STRPTR)"M", 0, 0, (APTR)ID_MON_OPEN },
     { NM_ITEM, NM_BARLABEL, NULL, 0, 0, NULL },
     { NM_ITEM, (STRPTR)"Copy row", (STRPTR)"Y", 0, 0, (APTR)ID_COPYROW },
     { NM_ITEM, (STRPTR)"Copy section", (STRPTR)"C", 0, 0, (APTR)ID_COPY },
@@ -1470,7 +1485,7 @@ static struct NewMenu menu[] =
 
 static int build(void)
 {
-    Object *bOk, *bCancel, *cCopy, *cSave, *cClose, *strip, *dClose, *btnDiag;
+    Object *bOk, *bCancel, *cCopy, *cSave, *cClose, *strip, *dClose, *btnDiag, *btnMon;
 
     constructHook.h_Entry = (HOOKFUNC)(APTR)rowConstruct;
     destructHook.h_Entry = (HOOKFUNC)(APTR)rowDestruct;
@@ -1534,6 +1549,7 @@ static int build(void)
                     Child, (IPTR)(G.btnNotes = button("_Notes...", "Program, symptom and steps for the report")),
                     Child, (IPTR)(G.btnProbe = button("_Render test...", "Run the optional OpenGL test after saving the passive report")),
                     Child, (IPTR)(btnDiag = button("Open_GL...", "Compare presentation modes and start a program with one")),
+                    Child, (IPTR)(btnMon = button("_Monitor...", "Readings, processor load and delays over time")),
                     Child, (IPTR)(G.btnCopy = button("Co_py", "Copy the section shown to the clipboard")),
                     Child, (IPTR)(G.btnSave = button("_Save...", "Save as text and JSON")),
                 End,
@@ -1657,6 +1673,8 @@ static int build(void)
     DoMethod(G.btnProbe, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_PROBE);
     DoMethod(G.btnCopy, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_COPY);
     DoMethod(btnDiag, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_DIAG);
+    DoMethod(btnMon, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_MON_OPEN);
+    mon_gui_add(G.app);
     DoMethod(G.dwin, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (IPTR)G.app, 2, MUIM_Application_ReturnID,
              ID_DIAG_CLOSE);
     DoMethod(dClose, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)G.app, 2, MUIM_Application_ReturnID, ID_DIAG_CLOSE);
@@ -1752,6 +1770,8 @@ int gi_gui_run(const char *entry, const char *open)
     while (running)
     {
         id = DoMethod(G.app, MUIM_Application_NewInput, (IPTR)&sigs);
+        if (id >= MON_ID_BASE && id < MON_ID_BASE + 100)
+            mon_gui_id(id);
         switch (id)
         {
         case MUIV_Application_ReturnID_Quit:
@@ -1838,9 +1858,11 @@ int gi_gui_run(const char *entry, const char *open)
         }
         if (running && sigs)
         {
-            sigs = Wait(sigs | tsig | SIGBREAKF_CTRL_C);
+            sigs = Wait(sigs | tsig | mon_gui_signals() | SIGBREAKF_CTRL_C);
             if (sigs & SIGBREAKF_CTRL_C)
                 running = 0;
+            if (sigs & mon_gui_signals())
+                mon_gui_update();
         }
         if (running && tsig && G.tpending && CheckIO((struct IORequest *)G.treq))
         {
@@ -1852,13 +1874,16 @@ int gi_gui_run(const char *entry, const char *open)
             if (G.sens_auto && ++G.sens_ticks >= 8)
             {
                 G.sens_ticks = 0;
-                update_sensors(1);
+                /* the monitoring reads them itself while it runs */
+                if (mon.state == MON_ST_IDLE)
+                    update_sensors(1);
             }
             if (G.collecting || G.probing || G.sens_auto || G.sens_pending)
                 arm_timer();
         }
     }
 
+    mon_gui_exit();
     set(G.win, MUIA_Window_Open, FALSE);
 out:
     if (G.probing && G.snap)
@@ -1883,6 +1908,7 @@ out:
         DeleteMsgPort(G.tport);
     if (G.app)
         MUI_DisposeObject(G.app);
+    mon_gui_free_class();
     gj_free(G.snap);
     gj_free(G.cmp);
     if (IFFParseBase)

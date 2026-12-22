@@ -281,7 +281,8 @@ static void test_text(void)
     mon_label_of(MON_R_TEMP, "GPU Thermal Zone", "Temperature", b, sizeof(b)); CHECK(!strcmp(b, "GPU temperature"), b);
     mon_label_of(MON_R_TEMP, "ACPI Thermal Zone", "Temperature", b, sizeof(b)); CHECK(!strcmp(b, "ACPI Thermal Zone: Temperature"), b);
     CHECK(mon_counter_kind("Submits") == 1 && mon_counter_kind("Live contexts") == 0, "counters");
-    CHECK(mon_read_every(1000, 0.5) == 1 && mon_read_every(1000, 40) == 2 && mon_read_every(250, 40) == 8, "slow sources are read less often");
+    CHECK(mon_read_every(1000, 0.5) == 1 && mon_read_every(1000, 40) == 1 && mon_read_every(250, 40) == 4 &&
+          mon_read_every(1000, 640) == 13 && mon_read_every(1000, 9000) == 30, "slow sources are read less often");
     CHECK(mon_interval_valid(250) && !mon_interval_valid(300) && !mon_interval_valid(0), "intervals");
     memset(&i, 0, sizeof(i));
     i.version = "0"; i.target = "host"; i.interval_ms = 1000; i.period_ms = 10; i.card = "01:00.0";

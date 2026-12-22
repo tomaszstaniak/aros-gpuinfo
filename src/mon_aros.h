@@ -27,6 +27,7 @@ struct mon_clock
     char text[120];
 };
 extern struct mon_clock mon_clk;
+extern struct Device *TimerBase;                /* open between init and exit */
 int mon_clock_init(char *err, size_t len);      /* takes about 0.2 s; again: nothing */
 void mon_clock_exit(void);
 mon_ticks mon_now(void);                        /* may be called from interrupts */
