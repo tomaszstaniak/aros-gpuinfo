@@ -424,6 +424,7 @@ struct hwwalk
 };
 
 static void walk(struct hwwalk *w, OOP_Object *o);
+static const char *unit_kind(const char *id);
 
 AROS_UFH3S(BOOL, hwEnumFunc,
     AROS_UFHA(struct Hook *, hook, A0),
@@ -458,6 +459,58 @@ static void walk(struct hwwalk *w, OOP_Object *o)
         HW_EnumDrivers(o, &hook, w);
         w->depth--;
     }
+}
+
+/* For the monitoring sources (mon_sources.c): the same walk, relations and
+   addresses, without building a report */
+int gi_hw_objects(OOP_Object **objs, int max)
+{
+    static OOP_Object *root;
+    struct hwwalk *w;
+    int n;
+    obtain_bases();
+    if (!haveHidd || !haveHW)
+        return -1;
+    if (!root && !(root = OOP_NewObject(NULL, (CONST_STRPTR)CLID_HW_Root, NULL)))
+        return -1;
+    if (!(w = calloc(1, sizeof(*w))))
+        return -1;
+    walk(w, root);
+    n = w->nobjs < max ? w->nobjs : max;
+    memcpy(objs, w->objs, n * sizeof(*objs));
+    free(w);
+    return n;
+}
+
+int gi_is_a(OOP_Object *o, const char *classID)
+{
+    return is_a(o, classID);
+}
+
+const char *gi_class_name(OOP_Object *o)
+{
+    return class_name(o);
+}
+
+int gi_related(int relations, OOP_Object *o, ULONG type, OOP_Object **found, int max)
+{
+    struct gi_coll *c = calloc(1, sizeof(*c));
+    struct relmsg m;
+    int n;
+    if (!c)
+        return 0;
+    c->relations = relations;
+    n = related(c, o, type, &m);
+    if (n > max)
+        n = max;
+    memcpy(found, m.found, n * sizeof(*found));
+    free(c);
+    return n;
+}
+
+const char *gi_entry_kind(const char *id)
+{
+    return unit_kind(id);
 }
 
 static const char *unit_kind(const char *id)

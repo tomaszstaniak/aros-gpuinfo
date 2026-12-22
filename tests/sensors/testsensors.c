@@ -9,12 +9,16 @@
  * objects' code lives in this program, so it must not be stopped any other
  * way while a program reads the sensors.
  *
- *   GPUInfoTestSensors [DELAY=ms] [HANG] [BADUNITS] [VANISH=s] [TWIN] [SECONDS=s]
+ *   GPUInfoTestSensors [DELAY=ms] [HANG] [HANGAFTER=s] [BADUNITS] [VANISH=s]
+ *                      [RETURN=s] [TWIN] [SPIKES] [SECONDS=s]
  *
  * DELAY     every entry answers after this many milliseconds
  * HANG      no entry ever answers (the reading process waits forever)
+ * HANGAFTER answers for so many seconds, then never again
  * BADUNITS  the power limit is given in watts while the reading is in mW
  * VANISH    the first object is removed after this many seconds
+ * RETURN    and added again after this many seconds
+ * SPIKES    the power rises to 190 W for 0.3 s every 10 s
  * TWIN      two identical objects that measure the same card
  *
  * AROS x86_64 ABIv1 (hiddclass relations); MIT licence like GPUInfo.
@@ -43,7 +47,7 @@ OOP_AttrBase HiddTelemetryAB;
 OOP_AttrBase MetaAttrBase;
 OOP_AttrBase HiddPCIDeviceAttrBase;
 
-static LONG opt_delay, opt_hang, opt_badunits;
+static LONG opt_delay, opt_hang, opt_badunits, opt_spikes, opt_hangafter = -1;
 static long t_start;
 
 struct sdata
@@ -110,7 +114,7 @@ static IPTR S_GetEntryAttribs(OOP_Class *cl, OOP_Object *o, OOP_Msg msg)
 
     if (m->index >= NENTRIES)
         return FALSE;
-    if (opt_hang)
+    if (opt_hang || (opt_hangafter >= 0 && now_ms() - t_start > opt_hangafter * 1000L))
         Wait(SIGBREAKF_CTRL_F);     /* the reader never gets an answer */
     if (opt_delay > 0)
         Delay(opt_delay / 20 > 0 ? opt_delay / 20 : 1);
@@ -118,7 +122,10 @@ static IPTR S_GetEntryAttribs(OOP_Class *cl, OOP_Object *o, OOP_Msg msg)
     {
     case 0: value = wave(40000, 70000, d->number); max = 95000; break;
     case 1: value = wave(800, 2500, d->number); max = 3000; break;
-    case 2: value = wave(30000, 150000, d->number); max = opt_badunits ? 200 : 200000; break;
+    case 2: value = wave(30000, 150000, d->number); max = opt_badunits ? 200 : 200000;
+            if (opt_spikes && (now_ms() - t_start) % 10000 < 300)
+                value = 190000;
+            break;
     }
     while ((tag = NextTagItem(&tstate)))
     {
@@ -177,14 +184,15 @@ AROS_UFH3(void, find_display, AROS_UFHA(struct Hook *, h, A0), AROS_UFHA(OOP_Obj
 
 int main(void)
 {
-    static const char template_[] = "DELAY/K/N,HANG/S,BADUNITS/S,VANISH/K/N,TWIN/S,SECONDS/K/N";
-    SIPTR a[6] = { 0 };
+    static const char template_[] = "DELAY/K/N,HANG/S,BADUNITS/S,VANISH/K/N,TWIN/S,SECONDS/K/N,RETURN/K/N,"
+        "SPIKES/S,HANGAFTER/K/N";
+    SIPTR a[9] = { 0 };
     struct RDArgs *rd;
     OOP_Class *cls = NULL;
     OOP_Object *root = NULL, *pci = NULL, *sensor[2] = { NULL, NULL };
     struct finder f = { { NULL, NULL }, 0 };
     struct Hook hook;
-    LONG vanish = -1, seconds = -1;
+    LONG vanish = -1, seconds = -1, again = -1;
     int i, n, rc = RETURN_FAIL;
 
     if (!(rd = ReadArgs((CONST_STRPTR)template_, a, NULL)))
@@ -199,6 +207,11 @@ int main(void)
         vanish = *(LONG *)a[3];
     if (a[5])
         seconds = *(LONG *)a[5];
+    if (a[6])
+        again = *(LONG *)a[6];
+    opt_spikes = a[7] != 0;
+    if (a[8])
+        opt_hangafter = *(LONG *)a[8];
     n = a[4] ? 2 : 1;
     t_start = now_ms();
 
@@ -272,6 +285,21 @@ int main(void)
             HW_RemoveDriver(root, sensor[0]);
             sensor[0] = NULL;
             printf("GPUInfoTestSensors: the first object was removed\n");
+            fflush(stdout);
+        }
+        if (again >= 0 && i == again && !sensor[0])
+        {
+            struct TagItem tags[] =
+            {
+                { aHidd_Name,         (IPTR)"GPUInfoTestSensors" },
+                { aHidd_HardwareName, (IPTR)"GPUInfo test sensor" },
+                { TAG_USER + 1,       1 },
+                { TAG_DONE, 0 }
+            };
+            OOP_Object *dev = f.dev[(n == 1 && f.n > 1) ? 1 : 0];
+            if ((sensor[0] = HW_AddDriver(root, cls, tags)) && dev)
+                HIDD_AddRelation(sensor[0], vHidd_Relation_Monitors, dev, NULL);
+            printf("GPUInfoTestSensors: the first object is back\n");
             fflush(stdout);
         }
         Delay(50);

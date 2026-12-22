@@ -55,6 +55,13 @@ int gi_collect_mode_sync(OOP_Object *enumerator, ULONG modeid, gj *timing, const
 ULONG gi_resident_version(const char *name, UWORD *revision);
 void gi_pci_upstream(OOP_Object *bridge, gj *pcie);
 void gi_collect_hw(struct gi_coll *c);
+/* The objects of the hardware tree (-1: no tree); see mon_sources.c */
+int gi_hw_objects(OOP_Object **objs, int max);
+int gi_is_a(OOP_Object *o, const char *classID);
+const char *gi_class_name(OOP_Object *o);
+int gi_related(int relations, OOP_Object *o, ULONG type, OOP_Object **found, int max);
+const char *gi_entry_kind(const char *id);      /* "reading" or "threshold" */
+int gi_gfx_bases(void);
 void gi_collect_screens(struct gi_coll *c);
 void gi_collect_components(struct gi_coll *c);
 

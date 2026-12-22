@@ -19,6 +19,9 @@
  *                                    only that program sees it
  *   GPUInfo COMPARE=good.json WITH=bad.json
  *   GPUInfo GUI [OPEN=report.json]   the window from a Shell
+ *   GPUInfo MONITOR [INTERVAL=ms] [DURATION=s] [CSV=file] [LATENCY]
+ *           [ADAPTER=01:00.0] [SESSION=drawer]
+ *                                    live monitoring, see mon_shell.c
  *
  * Return codes: 0 done, 5 COMPARE found differences, 10 a file could not
  * be read or written, 20 the report could not be made at all.
@@ -28,6 +31,7 @@
 #include "probe_run.h"
 #include "gui.h"
 #include "launch.h"
+#include "mon_aros.h"
 
 #include <proto/icon.h>
 #include <workbench/startup.h>
@@ -36,7 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-const char version_tag[] = "$VER: GPUInfo 0.3 (14.12.2026)";
+const char version_tag[] = "$VER: GPUInfo 0.4 (22.12.2026)";
 
 struct Library *OOPBase;
 struct Library *CyberGfxBase;
@@ -45,13 +49,15 @@ enum
 {
     A_JSON, A_REPORT, A_APP, A_APPVERSION, A_SYMPTOM, A_STEPS, A_WINDOW, A_FULLSCREEN,
     A_PROBE, A_PROBETIMEOUT, A_SCANOUT, A_ALLMODES, A_START, A_ARGS, A_COMPARE, A_WITH, A_OPEN, A_GUI, A_QUIET,
-    A_ENTRY, A_DONEFILE, A_CARD, A_SENSORS, A_COUNT
+    A_ENTRY, A_DONEFILE, A_CARD, A_SENSORS,
+    A_MONITOR, A_INTERVAL, A_DURATION, A_CSV, A_LATENCY, A_ADAPTER, A_SESSION, A_MONWORKER, A_COUNT
 };
 
 static const char template_[] =
     "JSON/S,REPORT/K,APP=APPLICATION/K,APPVERSION/K,SYMPTOM/K,STEPS/K,WINDOW/S,FULLSCREEN/S,"
     "PROBE/S,PROBETIMEOUT/K/N,SCANOUT/K,ALLMODES/S,START/K,ARGS/K,COMPARE/K,WITH/K,OPEN/K,GUI/S,QUIET/S,ENTRY/K,"
-    "DONEFILE/K,CARD/S,SENSORS/S";
+    "DONEFILE/K,CARD/S,SENSORS/S,"
+    "MONITOR/S,INTERVAL/K/N,DURATION/K/N,CSV/K,LATENCY/S,ADAPTER/K,SESSION/K,MONWORKER/K";
 
 static void fill_incident(struct gi_incident *inc, IPTR *a)
 {
@@ -314,6 +320,27 @@ int main(int argc, char **argv)
         else if (mode != GI_MODE_SYSTEM && !a[A_START] && !a[A_PROBE])
         {
             fprintf(stderr, "GPUInfo: SCANOUT goes with PROBE or START\n");
+            rc = RETURN_ERROR;
+        }
+        else if (a[A_MONWORKER])
+            rc = mon_worker_main((const char *)a[A_MONWORKER]);
+        else if (a[A_MONITOR])
+        {
+            struct mon_shell_args m;
+            m.interval = a[A_INTERVAL] ? *(LONG *)a[A_INTERVAL] : 0;
+            m.duration = a[A_DURATION] ? *(LONG *)a[A_DURATION] : 0;
+            m.latency = a[A_LATENCY] != 0;
+            m.quiet = a[A_QUIET] != 0;
+            m.csv = (const char *)a[A_CSV];
+            m.session = (const char *)a[A_SESSION];
+            m.adapter = (const char *)a[A_ADAPTER];
+            rc = a[A_INTERVAL] && !m.interval ? RETURN_ERROR : mon_shell(&m);
+            if (a[A_INTERVAL] && !m.interval)
+                fprintf(stderr, "GPUInfo: INTERVAL must be 250, 500, 1000, 2000 or 5000 (ms)\n");
+        }
+        else if (a[A_INTERVAL] || a[A_DURATION] || a[A_CSV] || a[A_LATENCY] || a[A_ADAPTER] || a[A_SESSION])
+        {
+            fprintf(stderr, "GPUInfo: INTERVAL, DURATION, CSV, LATENCY, ADAPTER and SESSION go with MONITOR\n");
             rc = RETURN_ERROR;
         }
         else if (a[A_SENSORS])
