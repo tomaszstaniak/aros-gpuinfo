@@ -50,6 +50,8 @@ enum
     MON_UNAVAILABLE     /* cannot be read here; reason says why */
 };
 const char *mon_status_name(int status);
+#define MON_ROW_FRESH  0x40     /* read since the row before */
+#define MON_ROW_ABSENT 0x80     /* the series did not exist yet */
 
 struct mon_series
 {
@@ -65,7 +67,8 @@ struct mon_series
     double limit;               /* as given by the driver, < 0: none */
     double hold_ms;             /* a reading stands for this long in the graphs */
     int  fresh;                 /* read since the last row */
-    float *hist;                /* rows values, NaN for a gap; owned by the caller */
+    double *hist;               /* rows values, NaN for a gap; owned by the caller */
+    unsigned char *state;       /* rows of them: status, MON_ROW_FRESH; owned by the caller */
 };
 
 enum
@@ -79,7 +82,7 @@ struct mon_event
 {
     double t_ms;
     int type;
-    double value, part;         /* delay in ms and the part before the timer answered */
+    double value, part;         /* delay in ms and the part until the timer's answer was seen */
     char text[96];
 };
 
@@ -126,7 +129,15 @@ struct mon_delay_row
     unsigned long cap;
 };
 
-/* Which task was running at the wake-ups: a sample of who uses the processor */
+/* The delays of one row as the CSV file shows them */
+struct mon_delay_kept
+{
+    float avg, p95, p99, max, timer_max;    /* us */
+    unsigned short n, missed, over[MON_THRESHOLDS];     /* 65535: that many or more */
+    unsigned char gap;          /* no row of readings, only a break in the graphs */
+};
+
+/* Which task was seen at the wake-ups; samples, not processor time */
 #define MON_MAX_TASKS 64
 #define MON_TASK_NAME 32
 struct mon_tasks
@@ -141,6 +152,8 @@ struct mon_data
     int nseries;
     struct mon_series *s;           /* MON_MAX_SERIES of them */
     double *t;                      /* ms, rows of them */
+    struct mon_delay_kept *kept;    /* rows of them */
+    struct mon_delay_kept row;      /* goes into the next row */
     unsigned long rows, head, used; /* ring: head is the next row to write */
     unsigned long total_rows;
     struct mon_event *ev;           /* MON_MAX_EVENTS, ring */
@@ -167,6 +180,7 @@ unsigned long mon_event_count(const struct mon_data *d);
 
 void mon_delay_row_reset(struct mon_delay_row *r);
 void mon_delay_add(struct mon_data *d, struct mon_delay_row *r, const struct mon_wake *w);
+void mon_delay_keep(struct mon_delay_row *r, struct mon_delay_kept *k);
 /* The task with the rank-th most samples (0: most), or -1 */
 int mon_task_rank(const struct mon_data *d, int rank);
 double mon_delay_row_percentile(struct mon_delay_row *r, double pct);  /* us; sorts */
@@ -180,7 +194,7 @@ int mon_columns(const struct mon_data *d, int series, double t0, double t1, int 
 /* The row nearest to t_ms, or -1 */
 long mon_row_at(const struct mon_data *d, double t_ms);
 double mon_row_time(const struct mon_data *d, long index);          /* 0: oldest kept */
-float mon_row_value(const struct mon_data *d, int series, long index);
+double mon_row_value(const struct mon_data *d, int series, long index);
 /* A rounded scale for values lo..hi */
 void mon_scale(int unit, double lo, double hi, double *from, double *to);
 
@@ -208,9 +222,20 @@ struct mon_wallclock
 void mon_clock_text(const struct mon_wallclock *w, double t_ms, char *buf, size_t len);  /* 2026-12-22 12:32:15.340 */
 int mon_csv_header(struct mon_csv *c, const struct mon_data *d, const char *card, char *buf, size_t len);
 int mon_csv_row(const struct mon_csv *c, const struct mon_data *d, const struct mon_wallclock *w, const char *card,
-                double t_ms, struct mon_delay_row *r, char *buf, size_t len);
+                double t_ms, const struct mon_delay_kept *r, char *buf, size_t len);
 int mon_csv_event(const struct mon_csv *c, const struct mon_data *d, const struct mon_wallclock *w, const char *card,
                   const struct mon_event *e, char *buf, size_t len);
+
+/* The whole history as CSV, the same lines a recording has. d is a copy that
+   nobody else changes; the present values in its series are overwritten.
+   put returns 0 to stop. buf has room for one line. */
+typedef int (*mon_put)(void *user, const char *text, size_t len);
+int mon_csv_history(struct mon_data *d, const struct mon_wallclock *w, const char *card, mon_put put, void *user,
+                    char *buf, size_t len);
+
+/* Name number n for a new file: path itself, then path-2.csv, path-3.csv.
+   0 when it does not fit or path names no file */
+int mon_name_numbered(const char *path, int n, char *buf, size_t len);
 
 /* The session in words; malloc'd */
 struct mon_session_info

@@ -183,6 +183,20 @@ void gi_adapter_title(const gj *report, int index, char *buf, size_t len);
 
 /* fileio.c (AROS only) */
 int gi_save_file(const char *path, const char *data, size_t len, char *err, size_t errlen);
+/* The same in pieces. After a begin that returned 1 the end must follow;
+   with ok 0 it leaves everything as it was. */
+struct gi_out
+{
+    void *fh;                   /* BPTR; this header is used without AROS as well */
+    char path[400], tmp[440];
+};
+int gi_out_begin(struct gi_out *o, const char *path, char *err, size_t errlen);
+int gi_out_write(struct gi_out *o, const char *data, size_t len, char *err, size_t errlen);
+int gi_out_end(struct gi_out *o, int ok, char *err, size_t errlen);
+int gi_exists(const char *path, char *err, size_t errlen);     /* 1, 0, or -1 and why it cannot be told */
+/* A monitoring session writes into this file until the end: nobody replaces it */
+void *gi_recording_begin(const char *path);
+void gi_recording_end(void *recording);
 char *gi_load_file(const char *path, size_t max, size_t *len, char *err, size_t errlen);
 gj *gi_load_report(const char *path, char *err, size_t errlen);
 #define GI_SENSORS_SCHEMA "gpuinfo-sensors"

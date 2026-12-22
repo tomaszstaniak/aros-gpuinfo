@@ -31,7 +31,8 @@ extern struct Device *TimerBase;                /* open between init and exit */
 int mon_clock_init(char *err, size_t len);      /* takes about 0.2 s; again: nothing */
 void mon_clock_exit(void);
 mon_ticks mon_now(void);                        /* may be called from interrupts */
-mon_ticks mon_eclock_us(void);                  /* timer.device's clock in us, for the comparison */
+mon_ticks mon_uptime_us(void);                  /* timer.device's time since the start */
+mon_ticks mon_eclock_us(void);                  /* its EClock, which follows the system time */
 
 /*** The measuring task */
 #define MON_DELAY_RING 4096
@@ -128,6 +129,7 @@ struct mon_session
     char hotkey[40];                    /* "" when it could not be installed */
 };
 extern struct mon_session mon;
+extern long mon_history_rows;
 
 int  mon_session_start(const struct mon_config *cfg, struct Task *client, ULONG client_sig, char *err, size_t len);
 void mon_session_pause(int on);
@@ -138,10 +140,10 @@ void mon_session_ask_stop(void);        /* returns at once; the state goes to ID
 void mon_session_wait(void);            /* until it is IDLE */
 void mon_session_free(void);            /* the history too; ends a session first */
 char *mon_session_summary(size_t *len);
-/* Everything of the history as CSV, for a session that recorded no file */
+/* The history in memory as CSV, from a copy made at once; also while a session runs */
 int  mon_session_export(const char *path, char *err, size_t len);
-/* path, or path with -2, -3... before the suffix when it exists */
-void mon_unused_name(const char *path, char *buf, size_t len);
+/* path, or path with -2, -3... before the suffix when it exists. 0: err says why there is none */
+int  mon_unused_name(const char *path, char *buf, size_t len, char *err, size_t errlen);
 
 /* drawer/report.json, report.txt, monitor.csv, summary.txt */
 #include "json.h"

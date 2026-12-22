@@ -765,7 +765,7 @@ static void status_text(const char *extra)
             snprintf(every, sizeof(every), " Sensors every %ld ms, they answer slowly.",
                      mon.cfg.interval_ms * mon.every[MON_KIND_SENSORS]);
         snprintf(b, sizeof(b), "%s, %s.%s%.140s%s%s%s%s%s%.180s", names[st], span, !mon.cfg.csv[0] ? "" : st == MON_ST_IDLE ? " Recorded to " : " Recording to ",
-                 mon.cfg.csv, mon.cfg.csv[0] ? "." : "", every, mon.hotkey[0] && st != MON_ST_IDLE ? " Mark from any program: " : "",
+                 mon.cfg.csv, mon.cfg.csv[0] ? "." : "", every, mon.hotkey[0] && st != MON_ST_IDLE ? " Mark: " : "",
                  mon.hotkey[0] && st != MON_ST_IDLE ? mon.hotkey : "", mon.status[0] ? ". " : "", mon.status);
     }
     if (strcmp(b, W.last_status))
@@ -798,8 +798,8 @@ static void fill_list(int force)
         {
             const struct mon_event *e = &mon.d.delay.top[i];
             mon_clock_text(&mon.wall, e->t_ms, when, sizeof(when));
-            snprintf(line, sizeof(line), "%s   %.0f ms, %.0f ms of it before the timer answered%s%s", when + 11, e->value,
-                     e->part, *e->text ? "; running then: " : "", e->text);
+            snprintf(line, sizeof(line), "%s   %.0f ms, timer part %.0f ms%s%s", when + 11, e->value,
+                     e->part, *e->text ? "; task seen: " : "", e->text);
             DoMethod(W.list, MUIM_List_InsertSingle, (IPTR)line, MUIV_List_Insert_Bottom);
             W.list_t[n++] = e->t_ms;
         }
@@ -887,7 +887,13 @@ static void start(void)
             status_text("Enter a file name for the recording, or switch it off.");
             return;
         }
-        mon_unused_name(p, cfg.csv, sizeof(cfg.csv));
+        if (!mon_unused_name(p, cfg.csv, sizeof(cfg.csv), err, sizeof(err)))
+        {
+            char b[360];
+            snprintf(b, sizeof(b), "Not started: %.340s.", err);
+            status_text(b);
+            return;
+        }
     }
     if (!gi_gui_program(cfg.prog, sizeof(cfg.prog)))
     {
@@ -915,32 +921,35 @@ static void start(void)
 
 static void save_csv(void)
 {
-    char path[300], err[300];
+    char path[300], err[300], msg[320];
     if (!gi_gui_ask_file(W.win, "Save the history as CSV", 1, "gpuinfo-monitor.csv", path, sizeof(path)))
         return;
     status_text("Saving...");
     if (mon_session_export(path, err, sizeof(err)))
     {
         W.unsaved = 0;
-        snprintf(err, sizeof(err), "Saved %.250s (the last 60 minutes at most).", path);
+        snprintf(msg, sizeof(msg), "Saved %.250s (the last 60 minutes at most).", path);
     }
-    status_text(err);
+    else
+        snprintf(msg, sizeof(msg), "Not saved: %.290s.", err);
+    status_text(msg);
 }
 
 static void save_set(void)
 {
-    char path[300], drawer[300], err[300];
+    char path[300], drawer[300], err[300], msg[320];
     const gj *r = gi_gui_report();
     if (!gi_gui_ask_file(W.win, "Drawer for report, history and summary", 1, "gpuinfo-session", path, sizeof(path)))
         return;
-    mon_unused_name(path, drawer, sizeof(drawer));
     status_text("Saving...");
-    if (mon_save_set(drawer, r, 1, err, sizeof(err)))
+    if (mon_unused_name(path, drawer, sizeof(drawer), err, sizeof(err)) && mon_save_set(drawer, r, 1, err, sizeof(err)))
     {
         W.unsaved = 0;
-        snprintf(err, sizeof(err), "Saved %.200s: %shistory and summary.", drawer, r ? "report, " : "");
+        snprintf(msg, sizeof(msg), "Saved %.200s: %shistory and summary.", drawer, r ? "report, " : "");
     }
-    status_text(err);
+    else
+        snprintf(msg, sizeof(msg), "Not saved: %.290s.", err);
+    status_text(msg);
 }
 
 static void window_open(void)
@@ -1147,7 +1156,7 @@ int mon_gui_add(Object *app)
             Child, HGroup,
                 Child, (IPTR)(W.record = MUI_MakeObject(MUIO_Checkmark, (IPTR)"")),
                 Child, Label2("Record to"),
-                Child, (IPTR)(W.path = help_string(256, "RAM:gpu.csv",
+                Child, (IPTR)(W.path = help_string(300, "RAM:gpu.csv",
                     "CSV file written while the session runs")),
                 Child, (IPTR)pick,
                 Child, (IPTR)(W.csv = btn("Save _CSV...", "Save the history in memory as one file", IDM_SAVECSV)),

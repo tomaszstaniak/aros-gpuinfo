@@ -145,3 +145,17 @@ GPUInfoTestStall FILL=Work:filler MS=3000                     fills the volume f
 ```
 
 DISABLE gives a timer part close to the whole delay, the other two about 1 ms.
+
+## Saving on a test machine
+
+`GPUInfoTestFiles` (not packaged) is linked with GPUInfo's modules and needs
+`GPUInfo` in its own drawer. It checks that nothing replaces a file being
+recorded, whatever the path looks like, that a failed save leaves the old file,
+that an export made during a session has the recorded lines, and that a changed
+system time is reported as that.
+
+```
+GPUInfoTestFiles DIR=RAM:gitest                      about 40 s; sets the system time forward and back by 5 s
+GPUInfoTestFiles DIR=RAM:gitest FULL=Work:drawer     only fills the volume Work: and frees it again
+GPUInfoTestFiles DIR=Work:gitest LONG=70             a 70-minute session with an export every 5 minutes
+```

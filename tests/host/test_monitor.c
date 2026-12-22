@@ -19,12 +19,16 @@ static void begin(unsigned long rows)
     int i;
     if (D.s)
         for (i = 0; i < D.nseries; i++)
+        {
             free(D.s[i].hist);
-    free(D.s); free(D.t); free(D.ev);
+            free(D.s[i].state);
+        }
+    free(D.s); free(D.t); free(D.ev); free(D.kept);
     memset(&D, 0, sizeof(D));
     D.s = calloc(MON_MAX_SERIES, sizeof(*D.s));
     D.ev = calloc(MON_MAX_EVENTS, sizeof(*D.ev));
     D.t = calloc(rows, sizeof(double));
+    D.kept = calloc(rows, sizeof(*D.kept));
     D.rows = rows;
 }
 
@@ -34,7 +38,9 @@ static struct mon_series *add(const char *key, const char *card, const char *lab
     unsigned long k;
     if (i == n)
     {
-        D.s[i].hist = malloc(D.rows * sizeof(float));
+        D.s[i].hist = malloc(D.rows * sizeof(double));
+        D.s[i].state = malloc(D.rows);
+        memset(D.s[i].state, MON_ROW_ABSENT, D.rows);
         for (k = 0; k < D.rows; k++)
             D.s[i].hist[k] = NAN;
     }
@@ -209,6 +215,7 @@ static void test_csv(void)
     struct mon_series *s, *u;
     static float us[8];
     struct mon_delay_row r;
+    struct mon_delay_kept kept;
     struct mon_wake k;
     struct mon_event e;
     begin(10);
@@ -241,7 +248,8 @@ static void test_csv(void)
     memset(&r, 0, sizeof(r)); r.us = us; r.cap = 8;
     memset(&k, 0, sizeof(k)); k.prev = -1; k.due = 0; k.timer = 100; k.woke = 250;
     mon_delay_add(&D, &r, &k);
-    CHECK(mon_csv_row(&c, &D, &w, "01:00.0", 1000, &r, b, sizeof(b)) > 0, "row");
+    mon_delay_keep(&r, &kept);
+    CHECK(mon_csv_row(&c, &D, &w, "01:00.0", 1000, &kept, b, sizeof(b)) > 0, "row");
     CHECK(fields(h) == fields(b), "a row has as many fields as the header");
     CHECK(strstr(b, ",54.500,,1234567890123,") != NULL, "values; a stale one is empty");
     CHECK(strstr(b, "Board \"\"Power\"\"=stale") != NULL, "and named");
@@ -256,6 +264,116 @@ static void test_csv(void)
     CHECK(mon_csv_event(&c, &D, &w, "01:00.0", &e, b, sizeof(b)) > 0 && fields(h) == fields(b), "event row");
     CHECK(strstr(b, ",delay,340.000,0.200,\"a, \"\"b\"\" \"\r\n") != NULL, "event values and text");
     CHECK(mon_csv_row(&c, &D, &w, "", 1, NULL, b, 40) == 0 && !b[0], "a row that does not fit is refused whole");
+}
+
+/* What a recording gets and what the history gives afterwards must be the
+   same lines, also after the ring has gone round */
+static char live[400000], again[400000];
+static size_t nlive, nagain;
+static int put_again(void *user, const char *t, size_t n)
+{
+    (void)user;
+    memcpy(again + nagain, t, n);
+    nagain += n;
+    again[nagain] = 0;
+    return 1;
+}
+static int refuse(void *user, const char *t, size_t n)
+{
+    (void)t; (void)n;
+    return --*(int *)user > 0;
+}
+
+static void test_history(unsigned long rows, int steps)
+{
+    static struct mon_csv c;
+    struct mon_wallclock w = { 17887, 45134000 };
+    static float us[64];
+    char b[4000], first[40], *from;
+    struct mon_series *mem, *temp, *late = NULL;
+    struct mon_delay_row r;
+    int i, k, stop = 5;
+    begin(rows);
+    memset(&r, 0, sizeof(r)); r.us = us; r.cap = 64;
+    mem = add("m", "", "Free memory", MON_U_BYTES);
+    temp = add("t", "01:00.0", "GPU temperature", 9);
+    nlive = nagain = 0;
+    nlive += (size_t)mon_csv_header(&c, &D, "", live, sizeof(live));
+    for (i = 0; i < steps; i++)
+    {
+        double t = i * 250.0 + .3;
+        for (k = 0; k < 25; k++)
+        {
+            struct mon_wake q;
+            memset(&q, 0, sizeof(q));
+            q.prev = -1;
+            q.due = t * 1000 - 250000 + k * 10000;
+            q.timer = q.due + 700 + (i * 37 + k * 91) % 997;
+            q.woke = q.timer + 113.7 * (k % 7) + (i % 23 == 5 && k == 3 ? 61234.5 : 0);
+            q.missed = i % 23 == 5 && k == 3 ? 6 : 0;
+            mon_delay_add(&D, &r, &q);
+        }
+        if (i % 23 == 5)
+        {
+            mon_event_add(&D, t - 100, MON_EV_DELAY, 61.2, .8, "some task");
+            nlive += (size_t)mon_csv_event(&c, &D, &w, "", mon_event_at(&D, mon_event_count(&D) - 1), live + nlive, 4000);
+        }
+        mon_value(mem, 2095704208.0 + i, t);        /* more digits than a float has */
+        if (i % 40 < 20)
+            mon_value(temp, 50000 + i * 7, t);
+        else if (i % 40 < 30)
+            mon_no_value(temp, MON_STALE, "x");
+        else
+            mon_no_value(temp, MON_LOST, "x");
+        mon_delay_keep(&r, &D.row);
+        nlive += (size_t)mon_csv_row(&c, &D, &w, "", t, &D.row, live + nlive, 4000);
+        mon_row(&D, t);
+        mon_delay_row_reset(&r);
+        if (i % 50 == 49)
+        {
+            mon_row_gap(&D, t + 1);
+            mon_event_add(&D, t + 1, MON_EV_PAUSE, 0, 0, "paused");
+            nlive += (size_t)mon_csv_event(&c, &D, &w, "", mon_event_at(&D, mon_event_count(&D) - 1), live + nlive, 4000);
+        }
+    }
+    CHECK(mon_csv_history(&D, &w, "", put_again, NULL, b, sizeof(b)), "history as CSV");
+    CHECK(!strncmp(live, again, (size_t)(strchr(live, '\n') - live)), "the same columns");
+    /* from the first sample kept on the text is the same */
+    from = strstr(again, "\nsample");
+    snprintf(first, sizeof(first), "%.38s", from ? from : "none");
+    CHECK(from && strstr(live, first) && !strcmp(strstr(live, first), from), "the same lines as the recording");
+    CHECK(!mon_csv_history(&D, &w, "", refuse, &stop, b, sizeof(b)) && !stop, "stops when writing fails");
+
+    /* a reading that came later has a column, empty before that */
+    late = add("l", "02:00.0", "Fan speed", 5);
+    mon_value(late, 1234, steps * 250.0);
+    mon_row(&D, steps * 250.0);
+    mon_no_value(late, MON_UNAVAILABLE, "gone");
+    mon_row(&D, steps * 250.0 + 250);
+    nagain = 0;
+    CHECK(mon_csv_history(&D, &w, "", put_again, NULL, b, sizeof(b)) && strstr(again, "02:00.0 Fan speed") &&
+          strstr(again, ",1234,"), "a reading that is unavailable now but was read is in the file");
+    CHECK(strstr(again, "Fan speed=unavailable") && !strstr(again, "Fan speed=waiting"), "its state");
+    for (from = again, i = 0; (from = strchr(from, '\n')) && from[1]; from++, i++)
+        if (fields(from + 1) != fields(again))
+            break;
+    CHECK(from && !from[1], "all lines have the same number of fields");
+}
+
+static void test_names(void)
+{
+    char b[24];
+    CHECK(mon_name_numbered("RAM:gpu.csv", 1, b, sizeof(b)) && !strcmp(b, "RAM:gpu.csv"), b);
+    CHECK(mon_name_numbered("RAM:gpu.csv", 2, b, sizeof(b)) && !strcmp(b, "RAM:gpu-2.csv"), b);
+    CHECK(mon_name_numbered("Work:a.b/gpu", 12, b, sizeof(b)) && !strcmp(b, "Work:a.b/gpu-12"), b);
+    CHECK(mon_name_numbered("Work:.gpu", 3, b, sizeof(b)) && !strcmp(b, "Work:.gpu-3"), b);
+    CHECK(mon_name_numbered("Work:hdmi/", 1, b, sizeof(b)) && !strcmp(b, "Work:hdmi"), b);
+    CHECK(mon_name_numbered("Work:hdmi/", 2, b, sizeof(b)) && !strcmp(b, "Work:hdmi-2"), b);
+    CHECK(!mon_name_numbered("Work:", 1, b, sizeof(b)) && !mon_name_numbered("Work:a//", 1, b, sizeof(b)) &&
+          !mon_name_numbered("", 1, b, sizeof(b)), "no file name");
+    CHECK(mon_name_numbered("Work:1234567890123.csv", 1, b, sizeof(b)), "fits");
+    CHECK(!mon_name_numbered("Work:1234567890123.csv", 2, b, sizeof(b)) && !b[0], "a number that does not fit is no name");
+    CHECK(!mon_name_numbered("Work:12345678901234567890.csv", 1, b, sizeof(b)), "too long, not shortened");
 }
 
 static void test_text(void)
@@ -315,10 +433,14 @@ int main(void)
     test_spikes();
     test_delays();
     test_csv();
+    test_history(500, 130);
+    test_history(50, 130);
+    test_history(64, 1000);
+    test_names();
     test_text();
     test_events();
     begin(1);
-    free(D.s); free(D.t); free(D.ev);
+    free(D.s); free(D.t); free(D.ev); free(D.kept);
     printf("monitor: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

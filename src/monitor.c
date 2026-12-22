@@ -177,8 +177,16 @@ static void row_put(struct mon_data *d, double t, int gap)
         /* a slower source's last reading stands until its next one is due */
         int show = !gap && s->status == MON_OK && s->last_ok_ms >= 0 && (s->fresh || t - s->last_ok_ms <= s->hold_ms);
         if (s->hist)
-            s->hist[d->head] = show ? (float)s->cur : NAN;
+            s->hist[d->head] = show ? s->cur : NAN;
+        if (s->state)
+            s->state[d->head] = (unsigned char)(s->status | (s->fresh && !gap ? MON_ROW_FRESH : 0));
     }
+    if (d->kept)
+    {
+        d->row.gap = (unsigned char)gap;
+        d->kept[d->head] = d->row;
+    }
+    memset(&d->row, 0, sizeof(d->row));
     d->head = (d->head + 1) % d->rows;
     if (d->used < d->rows)
         d->used++;
@@ -357,6 +365,28 @@ double mon_delay_row_percentile(struct mon_delay_row *r, double pct)
     return r->us[k ? k - 1 : 0];
 }
 
+static unsigned short most(unsigned long n)
+{
+    return n > 65535 ? 65535 : (unsigned short)n;
+}
+
+void mon_delay_keep(struct mon_delay_row *r, struct mon_delay_kept *k)
+{
+    int i;
+    memset(k, 0, sizeof(*k));
+    if (!r->n)
+        return;
+    k->n = most(r->n);
+    k->missed = most(r->missed);
+    for (i = 0; i < MON_THRESHOLDS; i++)
+        k->over[i] = most(r->over[i]);
+    k->avg = (float)(r->sum / r->n);
+    k->p95 = (float)mon_delay_row_percentile(r, 95);
+    k->p99 = (float)mon_delay_row_percentile(r, 99);
+    k->max = (float)r->max;
+    k->timer_max = (float)r->timer_max;
+}
+
 /*** History ****************************************************************/
 
 double mon_row_time(const struct mon_data *d, long i)
@@ -364,7 +394,7 @@ double mon_row_time(const struct mon_data *d, long i)
     return d->t[(d->head + d->rows - d->used + (unsigned long)i) % d->rows];
 }
 
-float mon_row_value(const struct mon_data *d, int series, long i)
+double mon_row_value(const struct mon_data *d, int series, long i)
 {
     const struct mon_series *s = &d->s[series];
     return s->hist ? s->hist[(d->head + d->rows - d->used + (unsigned long)i) % d->rows] : NAN;
@@ -412,7 +442,7 @@ int mon_columns(const struct mon_data *d, int series, double t0, double t1, int 
     for (; i < (long)d->used; i++)
     {
         double t = mon_row_time(d, i);
-        float v = mon_row_value(d, series, i);
+        float v = (float)mon_row_value(d, series, i);
         if (t >= t1)
             break;
         x = t < t0 ? -1 : (int)((t - t0) / (t1 - t0) * width);
@@ -421,7 +451,7 @@ int mon_columns(const struct mon_data *d, int series, double t0, double t1, int 
         /* between two rows the earlier value stands */
         if (lastx >= -1 && i > 0)
         {
-            float p = mon_row_value(d, series, i - 1);
+            float p = (float)mon_row_value(d, series, i - 1);
             int k;
             if (!isnan(p) && !isnan(v))
                 for (k = lastx + 1; k < x; k++)
@@ -758,7 +788,7 @@ static void put_value(struct out *o, int unit, double v)
 }
 
 int mon_csv_row(const struct mon_csv *c, const struct mon_data *d, const struct mon_wallclock *w, const char *card,
-                double t, struct mon_delay_row *r, char *buf, size_t len)
+                double t, const struct mon_delay_kept *r, char *buf, size_t len)
 {
     struct out o = { buf, len, 0, 0 };
     char bad[600], other[1600];
@@ -767,11 +797,11 @@ int mon_csv_row(const struct mon_csv *c, const struct mon_data *d, const struct 
     csv_begin(&o, "sample", w, card, t);
     if (r && r->n)
     {
-        put(&o, ",%lu,%.3f,%.3f,%.3f,%.3f,%.3f", r->n, r->sum / r->n / 1000, mon_delay_row_percentile(r, 95) / 1000,
-            mon_delay_row_percentile(r, 99) / 1000, r->max / 1000, r->timer_max / 1000);
+        put(&o, ",%d,%.3f,%.3f,%.3f,%.3f,%.3f", r->n, r->avg / 1000, r->p95 / 1000, r->p99 / 1000, r->max / 1000,
+            r->timer_max / 1000);
         for (i = 0; i < MON_THRESHOLDS; i++)
-            put(&o, ",%lu", r->over[i]);
-        put(&o, ",%lu", r->missed);
+            put(&o, ",%d", r->over[i]);
+        put(&o, ",%d", r->missed);
     }
     else
     {
@@ -836,6 +866,81 @@ int mon_csv_event(const struct mon_csv *c, const struct mon_data *d, const struc
     put_text(&o, e->text);
     put(&o, "\r\n");
     return done(&o);
+}
+
+/* Series i as it was in a row */
+static void row_state(struct mon_data *d, int i, long row)
+{
+    struct mon_series *s = &d->s[i];
+    unsigned char st = MON_ROW_ABSENT;
+    if (s->state)
+        st = s->state[(d->head + d->rows - d->used + (unsigned long)row) % d->rows];
+    s->fresh = !(st & MON_ROW_ABSENT) && (st & MON_ROW_FRESH);
+    s->status = st & MON_ROW_ABSENT ? MON_OK : st & 0x3f;
+    s->cur = mon_row_value(d, i, row);
+}
+
+int mon_csv_history(struct mon_data *d, const struct mon_wallclock *w, const char *card, mon_put write, void *user,
+                    char *buf, size_t len)
+{
+    struct mon_csv c;
+    unsigned long e = 0, ne = mon_event_count(d);
+    long i, n = (long)d->used;
+    int k, j;
+    /* a reading that is not available now may have been earlier */
+    for (j = 0; j < d->nseries; j++)
+        if (d->s[j].status == MON_UNAVAILABLE)
+            for (i = 0; i < n; i++)
+            {
+                row_state(d, j, i);
+                if (d->s[j].fresh && d->s[j].status == MON_OK)
+                    break;
+                d->s[j].status = MON_UNAVAILABLE;
+            }
+    if (!(k = mon_csv_header(&c, d, card, buf, len)) || !write(user, buf, (size_t)k))
+        return 0;
+    for (i = 0; i <= n; i++)
+    {
+        double t = i < n ? mon_row_time(d, i) : INFINITY;
+        const struct mon_delay_kept *r;
+        for (; e < ne && mon_event_at(d, e)->t_ms <= t; e++)
+            if (!(k = mon_csv_event(&c, d, w, card, mon_event_at(d, e), buf, len)) || !write(user, buf, (size_t)k))
+                return 0;
+        if (i == n)
+            break;
+        r = d->kept ? &d->kept[(d->head + d->rows - d->used + (unsigned long)i) % d->rows] : NULL;
+        if (r && r->gap)
+            continue;
+        for (j = 0; j < d->nseries; j++)
+            row_state(d, j, i);
+        if (!(k = mon_csv_row(&c, d, w, card, t, r, buf, len)) || !write(user, buf, (size_t)k))
+            return 0;
+    }
+    return 1;
+}
+
+int mon_name_numbered(const char *path, int n, char *buf, size_t len)
+{
+    size_t end = strlen(path), file, dot, i;
+    int k;
+    if (end > 1 && path[end - 1] == '/' && path[end - 2] != '/' && path[end - 2] != ':')
+        end--;                      /* "Work:hdmi/" is the drawer Work:hdmi */
+    for (file = end; file > 0 && path[file - 1] != '/' && path[file - 1] != ':'; file--)
+        ;
+    if (file == end)
+        return 0;
+    for (dot = end, i = file + 1; i < end; i++)
+        if (path[i] == '.')
+            dot = i;
+    if (n < 2)
+        k = snprintf(buf, len, "%.*s", (int)end, path);
+    else
+        k = snprintf(buf, len, "%.*s-%d%.*s", (int)dot, path, n, (int)(end - dot), path + dot);
+    if (k > 0 && (size_t)k < len)
+        return 1;
+    if (len)
+        buf[0] = 0;
+    return 0;
 }
 
 /*** Summary ****************************************************************/
@@ -906,7 +1011,8 @@ char *mon_summary(const struct mon_data *d, const struct mon_session_info *i, si
 
     line(&t, "\nWake-up delays\n");
     line(&t, "  A task of priority %d asks timer.device to wake it every %ld ms. The delay is the time from the planned\n"
-         "  moment until the task runs. It has many possible causes; it is not a measurement of interrupt handling.\n",
+         "  moment until the task runs. It has many possible causes. The timer part ends when GPUInfo's\n"
+         "  software interrupt sees the timer's answer; it does not tell what held the answer up.\n",
          i->priority, i->period_ms);
     if (!q->dist.count)
         line(&t, "  No samples.\n");
@@ -917,7 +1023,7 @@ char *mon_summary(const struct mon_data *d, const struct mon_session_info *i, si
         line(&t, "  95th percentile  %.3f ms\n", mon_dist_percentile(&q->dist, 95) / 1000);
         line(&t, "  99th percentile  %.3f ms\n", mon_dist_percentile(&q->dist, 99) / 1000);
         line(&t, "  Largest          %.3f ms\n", q->dist.max / 1000);
-        line(&t, "  Largest part before timer.device answered: %.3f ms\n", q->timer_max / 1000);
+        line(&t, "  Largest timer part: %.3f ms\n", q->timer_max / 1000);
         for (k = 0; k < MON_THRESHOLDS; k++)
             line(&t, "  Over %3d ms      %lu\n", mon_threshold_ms[k], q->over[k]);
         line(&t, "  Missed periods   %lu\n", q->missed);
@@ -927,7 +1033,7 @@ char *mon_summary(const struct mon_data *d, const struct mon_session_info *i, si
     if (q->ntop)
     {
         line(&t, "\nLargest delays\n  %-24s %10s %14s   %s\n", "Time", "Delay", "Timer part",
-             d->tasks.total ? "Task running when the timer answered" : "");
+             d->tasks.total ? "Task seen at the timer's answer" : "");
         for (k = 0; k < q->ntop; k++)
         {
             mon_clock_text(&i->wall, q->top[k].t_ms, when, sizeof(when));
@@ -937,7 +1043,7 @@ char *mon_summary(const struct mon_data *d, const struct mon_session_info *i, si
     if (d->tasks.total)
     {
         double all = d->tasks.total / 100.0;
-        line(&t, "\nRunning when the timer answered (%lu samples)\n  %-32s %6.1f %%\n", d->tasks.total, "nothing, processor idle",
+        line(&t, "\nTasks seen at the timer's answers (%lu samples, not processor time)\n  %-32s %6.1f %%\n", d->tasks.total, "nothing, processor idle",
              d->tasks.idle / all);
         for (k = 0; k < 12 && (any = mon_task_rank(d, k)) >= 0; k++)
             line(&t, "  %-32s %6.1f %%\n", d->tasks.t[any].name, d->tasks.t[any].n / all);

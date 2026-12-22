@@ -132,12 +132,16 @@ load, GPU clock and memory clock are not available on any AROS driver yet.
   Pause           stops measuring for a while; the graphs show a gap
   Reset statistics  minimum, maximum, average and delays start again
   Mark event      notes this moment in the graphs and in the file.
-                  Ctrl+Alt+M does the same in any program, also in a
-                  full-screen game.
+                  Ctrl+Alt+M does the same while another program is in
+                  front. A full-screen game that takes the keyboard for
+                  itself may keep it; try it before you rely on it.
   Record to       with the box ticked, every reading also goes into this
                   CSV file while the session runs. Tick it before Start.
                   An existing file is kept; the new one gets a number.
-  Save CSV...     saves the history in memory as one file
+  Save CSV...     saves the history in memory as one file, also while a
+                  session runs. An existing file is replaced only after
+                  the new one is complete. The file that is being
+                  recorded cannot be chosen.
   Save set...     saves a new drawer with the report, the history and a
                   summary, for example to send it to somebody
 
@@ -151,12 +155,18 @@ does, and completes the file first.
 
 Wake-up delay: a small task asks the timer to wake it every 10 ms and
 notes how late it really runs. When the whole system stops for a moment,
-this number shows how long. "Timer part" is the share of the delay that
-passed before the timer itself answered. If it is nearly the whole delay,
-interrupts were not handled during that time; if it is small, some other
-task kept the processor. "Running then" names the task that was running
-when the timer answered. That task is a place to start looking, not a
-proven cause. On a quiet system most delays are below 2 ms.
+this number shows how long. On a quiet system most delays are below 2 ms.
+
+"Timer part" is the time until GPUInfo saw the timer's answer. When it is
+nearly the whole delay, the answer itself was late. Interrupts that were
+switched off are one possible reason, a late timer or a late software
+interrupt are others; GPUInfo cannot tell them apart. When it is small, the
+time was lost after the answer, for example to another task.
+
+"Task seen" is the task that was current at the moment GPUInfo saw the
+answer. It is one look at one moment. The task need not have caused the
+delay; when the same name comes back with many long delays, it is a place to
+start looking.
 
 Two readings that change at the same time need not have the same cause.
 

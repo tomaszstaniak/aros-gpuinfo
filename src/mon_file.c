@@ -9,6 +9,7 @@
  * later; what no longer fits into memory meanwhile is counted as lost.
  */
 #include "mon_aros.h"
+#include "gpuinfo.h"
 
 #include <devices/timer.h>
 #include <dos/dostags.h>
@@ -31,6 +32,7 @@ static struct
     LONG good;                  /* bytes known to be in the file */
     volatile int failing;
     char err[200];
+    void *announced;            /* keeps every GPUInfo from replacing the file */
 } F;
 
 static void set_error(LONG code, const char *what)
@@ -139,6 +141,8 @@ static void release(void)
 {
     ULONG sig = F.done_sig;
     int b;
+    gi_recording_end(F.announced);
+    F.announced = NULL;
     if (F.text)
         FreeVec(F.text);
     if (F.copy)
@@ -160,7 +164,12 @@ int mon_file_start(const char *path, char *err, size_t len)
     BYTE sig;
     memset(&F, 0, sizeof(F));
     InitSemaphore(&F.sem);
-    snprintf(F.path, sizeof(F.path), "%s", path);
+    if (strlen(path) >= sizeof(F.path))
+    {
+        snprintf(err, len, "the path of the CSV file is too long");
+        return 0;
+    }
+    strcpy(F.path, path);
     if (!(fh = Open((CONST_STRPTR)path, MODE_NEWFILE)))
     {
         char msg[96];
@@ -171,6 +180,11 @@ int mon_file_start(const char *path, char *err, size_t len)
         return 0;
     }
     Close(fh);
+    if (!(F.announced = gi_recording_begin(path)))
+    {
+        snprintf(err, len, "the recording could not be registered (no memory, or 8 are running)");
+        return 0;
+    }
     F.text = AllocVec(ROOM, MEMF_ANY);
     F.copy = AllocVec(ROOM, MEMF_ANY);
     if (!F.text || !F.copy || (sig = AllocSignal(-1)) < 0)

@@ -546,9 +546,12 @@ int gi_gui_ask_file(Object *win, const char *title, int save, const char *initia
     set(G.app, MUIA_Application_Sleep, TRUE);
     if (AslRequestTags(fr, ASLFR_Window, (IPTR)intui_window(win), TAG_DONE) && fr->fr_File && fr->fr_File[0])
     {
-        snprintf(out, len, "%s", fr->fr_Drawer ? (const char *)fr->fr_Drawer : "");
-        AddPart((STRPTR)out, fr->fr_File, (LONG)len);
-        ok = 1;
+        int n = snprintf(out, len, "%s", fr->fr_Drawer ? (const char *)fr->fr_Drawer : "");
+        ok = n >= 0 && (size_t)n < len && AddPart((STRPTR)out, fr->fr_File, (LONG)len);
+        /* a shortened path would name another file */
+        if (!ok)
+            MUI_Request(G.app, win, 0, (CONST_STRPTR)"GPUInfo", (CONST_STRPTR)"_OK",
+                        (CONST_STRPTR)"The path is too long (%ld characters at most).", (IPTR)(len - 1));
     }
     set(G.app, MUIA_Application_Sleep, FALSE);
     FreeAslRequest(fr);
@@ -564,7 +567,7 @@ static int ends_with(const char *s, const char *suffix)
 /* name.json: JSON only; name.txt: text only; anything else: both */
 static void save_report(const gj *r, const char *path, char *msg, size_t msglen)
 {
-    char err[240], p2[300];
+    char err[240], p2[320];
     size_t len;
     char *text;
     int json = ends_with(path, ".json"), txt = ends_with(path, ".txt"), ok = 1;

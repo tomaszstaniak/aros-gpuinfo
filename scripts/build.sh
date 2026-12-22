@@ -81,6 +81,14 @@ fi
 (cd "$repo/tests/stall" && "$cc" --sysroot="$sdk" $flags $pmap $defs teststall.c \
    -o "$out/GPUInfoTestStall") >> "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
 
+# Saving while a session records, linked with the program's own modules; not
+# packaged. Its main replaces GPUInfo's.
+# shellcheck disable=SC2086
+(cd "$repo/src" && "$cc" --sysroot="$sdk" $flags $pmap $defs $inc -I. -Dmain=gpuinfo_main -c main.c -o "$out/main-test.o" &&
+ "$cc" --sysroot="$sdk" $flags $pmap $defs $inc -I. "$out/main-test.o" ../tests/files/testfiles.c ${app#main.c} \
+   -o "$out/GPUInfoTestFiles" -lmuimaster -lcybergraphics -lamiga -lm) >> "$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
+rm -f "$out/main-test.o"
+
 strip=${cc%gcc}strip
 "$strip" --strip-debug "$out/GPUInfo" "$out/GPUInfoProbe"
 cat "$out/build.log"

@@ -122,7 +122,13 @@ int mon_shell(const struct mon_shell_args *a)
         struct gi_options opts;
         gj *r;
         int ok;
-        mon_unused_name(a->session, set, sizeof(set));
+        if (!mon_unused_name(a->session, set, sizeof(set), err, sizeof(err)))
+        {
+            fprintf(stderr, "GPUInfo: %s\n", err);
+            set[0] = 0;
+            rc = RETURN_ERROR;
+            goto out;
+        }
         memset(&opts, 0, sizeof(opts));
         opts.entry = "shell";
         r = gi_collect(&opts, NULL, NULL);
@@ -149,10 +155,19 @@ int mon_shell(const struct mon_shell_args *a)
             goto out;
         }
         snprintf(cfg.csv, sizeof(cfg.csv), "%s", set);
-        AddPart((STRPTR)cfg.csv, (CONST_STRPTR)"monitor.csv", sizeof(cfg.csv));
+        if (!AddPart((STRPTR)cfg.csv, (CONST_STRPTR)"monitor.csv", sizeof(cfg.csv)))
+        {
+            fprintf(stderr, "GPUInfo: the path is too long\n");
+            rc = RETURN_ERROR;
+            goto out;
+        }
     }
-    if (a->csv)
-        mon_unused_name(a->csv, cfg.csv, sizeof(cfg.csv));
+    if (a->csv && !mon_unused_name(a->csv, cfg.csv, sizeof(cfg.csv), err, sizeof(err)))
+    {
+        fprintf(stderr, "GPUInfo: %s\n", err);
+        rc = RETURN_ERROR;
+        goto out;
+    }
 
     if (!mon_session_start(&cfg, FindTask(NULL), rowsig, err, sizeof(err)))
     {

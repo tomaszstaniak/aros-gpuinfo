@@ -39,7 +39,7 @@ static mon_ticks now(void)
         __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
         return ((mon_ticks)hi << 32) | lo;
     }
-    return mon_now();
+    return mon_uptime_us();     /* what the client uses then, whatever this process would measure */
 }
 
 static void doing(const char *what, const char *more)

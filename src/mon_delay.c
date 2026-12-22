@@ -3,14 +3,17 @@
  *
  * The task asks timer.device for a wake-up at fixed moments and notes how
  * long after each moment it runs. The timer answers to a port with a
- * software interrupt, which notes the time of the answer; so a delay has
- * two parts, up to the timer's answer (interrupts were held up) and from
- * there to the task (another task ran, or task switching was forbidden).
+ * software interrupt, which notes when it sees the answer; so a delay has
+ * two parts, up to that moment and from there to the task. The first grows
+ * when interrupts are off, but also when timer.device or the software
+ * interrupt itself is late; the second when another task runs or task
+ * switching is forbidden, among others. Neither proves a cause.
  *
  * Time comes from the processor's counter. timer.device's own clock cannot
  * be used alone: on processors without a constant counter rate it adds up
  * a 16-bit hardware timer that wraps every 55 ms, so it loses time exactly
- * when interrupts are off for long, and setting the system time moves it.
+ * when interrupts are off for long. Of its two clocks the uptime is used:
+ * the EClock is moved when somebody sets the system time.
  *
  * On a kernel for one processor the interrupt also sees whether a task was
  * running or the processor was idle (exec's ThisTask and its state); that
@@ -63,9 +66,16 @@ static mon_ticks eclock(void)
     return ((mon_ticks)v.ev_hi << 32) | v.ev_lo;
 }
 
+mon_ticks mon_uptime_us(void)
+{
+    struct timeval tv;
+    GetUpTime(&tv);
+    return (mon_ticks)tv.tv_secs * 1000000 + tv.tv_micro;
+}
+
 mon_ticks mon_now(void)
 {
-    return mon_clk.tsc ? rdtsc() : eclock();
+    return mon_clk.tsc ? rdtsc() : mon_uptime_us();
 }
 
 mon_ticks mon_eclock_us(void)
@@ -81,7 +91,7 @@ static void both(mon_ticks *t, mon_ticks *e)
     int i;
     for (i = 0; i < 9; i++)
     {
-        mon_ticks a = rdtsc(), x = eclock(), b = rdtsc();
+        mon_ticks a = rdtsc(), x = mon_uptime_us(), b = rdtsc();
         if (b - a < best)
         {
             best = b - a;
@@ -99,7 +109,7 @@ static double rate_over(int ticks50)
     both(&t1, &e1);
     if (e1 <= e0 || t1 <= t0)
         return 0;
-    return (double)(t1 - t0) * eclock_rate / (double)(e1 - e0) / 1e6;
+    return (double)(t1 - t0) / (double)(e1 - e0);
 }
 
 int mon_clock_init(char *err, size_t len)
@@ -132,7 +142,7 @@ int mon_clock_init(char *err, size_t len)
         cpuid(0x80000007u, &a, &d);
         mon_clk.invariant = (d >> 8) & 1;
     }
-    /* Two measurements must agree; a system clock set meanwhile spoils one */
+    /* Two measurements must agree */
     for (i = 0; i < 3 && !mon_clk.tsc; i++)
     {
         double x = rate_over(5), y = rate_over(5);
@@ -147,9 +157,8 @@ int mon_clock_init(char *err, size_t len)
                  mon_clk.invariant ? ", constant rate" : " (the processor does not promise a constant rate)");
     else
     {
-        mon_clk.per_us = eclock_rate / 1e6;
-        snprintf(mon_clk.text, sizeof(mon_clk.text), "timer.device EClock, %.3f MHz (long delays may be underestimated)",
-                 mon_clk.per_us);
+        mon_clk.per_us = 1;
+        snprintf(mon_clk.text, sizeof(mon_clk.text), "timer.device (long delays may be underestimated)");
     }
     return 1;
 }

@@ -33,7 +33,8 @@ struct Library *CxBase;
 APTR TaskResBase;
 #endif
 
-#define ROWS (MON_HISTORY_MS / 250 + 1)
+long mon_history_rows = MON_HISTORY_MS / 250 + 1;     /* a test shortens it to see the history go round */
+#define ROWS mon_history_rows
 #define ROW_SAMPLES 1024
 #define NEW_EVENT_MS 20         /* delays from here on get a CSV line of their own */
 #define EVENTS_PER_ROW 20
@@ -48,7 +49,7 @@ static struct
     volatile long new_interval;
     struct SignalSemaphore marksem;
     mon_ticks t0;
-    double eclock_gap;          /* us between the two clocks */
+    double eclock_gap, uptime_gap;  /* us between the processor's counter and timer.device's clocks */
     int eclock_known;
     struct mon_share *share[MON_KINDS];
     int step[MON_KINDS];        /* rows until the next reading */
@@ -119,10 +120,12 @@ static struct mon_series *series(const char *key, const char *card, const char *
         return NULL;
     if (i == before)
     {
-        float *h = AllocVec(ROWS * sizeof(float), MEMF_ANY);
+        double *h = AllocVec(ROWS * (sizeof(double) + 1), MEMF_ANY);
         for (k = 0; h && k < ROWS; k++)
             h[k] = NAN;
         mon.d.s[i].hist = h;
+        if ((mon.d.s[i].state = h ? (unsigned char *)(h + ROWS) : NULL))
+            memset(mon.d.s[i].state, MON_ROW_ABSENT, ROWS);
         /* two sensors of one kind on one card: say which is which */
         for (k = 0; k < i; k++)
             if (!strcmp(mon.d.s[k].card, card) && !strcmp(mon.d.s[k].label, mon.d.s[i].label))
@@ -310,22 +313,36 @@ static void read_delays(double t)
     delay_value("delay/timer", "Largest delay, timer part", MON_R_TIMER_MAX, E.row.timer_max, t);
 }
 
-/* The system clock against the processor's counter: a step means the time
-   was set, or timer.device lost time while interrupts were off */
+/* timer.device has two clocks: the time since the start, and the EClock,
+   which follows the system time when that is set. Both against the
+   processor's counter since the last row tell a changed system time from
+   time that timer.device lost. Steps below 40 ms are not reported. */
 static void compare_clocks(double t)
 {
-    double gap;
+    double now = t * 1000, up, ec, set, lost;
+    char b[96];
     if (!mon_clk.tsc)
         return;
-    gap = (double)mon_eclock_us() - t * 1000;
-    if (E.eclock_known && fabs(gap - E.eclock_gap) > 40000)
+    now = (double)(mon_now() - E.t0) / mon_clk.per_us;
+    ec = (double)mon_eclock_us() - now;
+    up = (double)mon_uptime_us() - now;
+    if (E.eclock_known)
     {
-        char b[96];
-        snprintf(b, sizeof(b), "the system clock moved by %+.0f ms against the processor's counter",
-                 (gap - E.eclock_gap) / 1000);
-        event(t, MON_EV_CLOCK, 0, 0, b);
+        lost = up - E.uptime_gap;
+        set = ec - E.eclock_gap - lost;
+        if (fabs(set) > 40000)
+        {
+            snprintf(b, sizeof(b), "the system time was changed by %+.0f ms", set / 1000);
+            event(t, MON_EV_CLOCK, 0, 0, b);
+        }
+        if (fabs(lost) > 40000)
+        {
+            snprintf(b, sizeof(b), "timer.device's clock is off by %+.0f ms against the processor's counter", lost / 1000);
+            event(t, MON_EV_CLOCK, 0, 0, b);
+        }
     }
-    E.eclock_gap = gap;
+    E.eclock_gap = ec;
+    E.uptime_gap = up;
     E.eclock_known = 1;
 }
 
@@ -704,11 +721,12 @@ static void one_row(void)
     if (!E.header_done)
         write_header(t);
     compare_clocks(t);
+    mon_delay_keep(&E.row, &mon.d.row);
     if (E.csv_on)
     {
         char e[200];
         static unsigned long told;
-        csv_put(mon_csv_row(&E.csv, &mon.d, &mon.wall, mon.cfg.card, t, &E.row, E.line, sizeof(E.line)));
+        csv_put(mon_csv_row(&E.csv, &mon.d, &mon.wall, mon.cfg.card, t, &mon.d.row, E.line, sizeof(E.line)));
         if (mon_file_error(e, sizeof(e)))
         {
             snprintf(mon.status, sizeof(mon.status), "%.150s. Measuring goes on; writing is tried again.", e);
@@ -1012,6 +1030,8 @@ static void free_history(void)
         FreeVec(mon.d.s);
     if (mon.d.t)
         FreeVec(mon.d.t);
+    if (mon.d.kept)
+        FreeVec(mon.d.kept);
     if (mon.d.ev)
         FreeVec(mon.d.ev);
     if (E.row.us)
@@ -1059,10 +1079,11 @@ int mon_session_start(const struct mon_config *cfg, struct Task *client, ULONG s
     mon.d.s = AllocVec(MON_MAX_SERIES * sizeof(*mon.d.s), MEMF_ANY | MEMF_CLEAR);
     mon.d.ev = AllocVec(MON_MAX_EVENTS * sizeof(*mon.d.ev), MEMF_ANY | MEMF_CLEAR);
     mon.d.t = AllocVec(ROWS * sizeof(double), MEMF_ANY | MEMF_CLEAR);
+    mon.d.kept = AllocVec(ROWS * sizeof(*mon.d.kept), MEMF_ANY | MEMF_CLEAR);
     E.row.us = AllocVec(ROW_SAMPLES * sizeof(float), MEMF_ANY);
     E.row.cap = ROW_SAMPLES;
     mon.d.rows = ROWS;
-    if (!mon.d.s || !mon.d.ev || !mon.d.t || !E.row.us)
+    if (!mon.d.s || !mon.d.ev || !mon.d.t || !mon.d.kept || !E.row.us)
     {
         free_history();
         ReleaseSemaphore(&mon.sem);
@@ -1195,95 +1216,131 @@ char *mon_session_summary(size_t *len)
 
 /*** Files made afterwards **************************************************/
 
-static int exists(const char *path)
+int mon_unused_name(const char *path, char *buf, size_t len, char *err, size_t errlen)
 {
-    struct Process *me = (struct Process *)FindTask(NULL);
-    APTR old = me->pr_WindowPtr;
-    BPTR l;
-    me->pr_WindowPtr = (APTR)-1;
-    l = Lock((CONST_STRPTR)path, SHARED_LOCK);
-    me->pr_WindowPtr = old;
-    if (l)
-        UnLock(l);
-    return l != 0;
+    int n, is;
+    for (n = 1; n < 1000; n++)
+    {
+        if (!mon_name_numbered(path, n, buf, len))
+        {
+            snprintf(err, errlen, strlen(path) + 5 >= len ? "the path is too long" : "a file name is missing");
+            return 0;
+        }
+        if ((is = gi_exists(buf, err, errlen)) < 0)
+            return 0;
+        if (!is)
+            return 1;
+    }
+    snprintf(err, errlen, "%.200s and its numbers up to 999 are in use", path);
+    buf[0] = 0;
+    return 0;
 }
 
-void mon_unused_name(const char *path, char *buf, size_t len)
+/* A copy of the history that stands still: only the rows in use, oldest
+   first, in one block. NULL: no memory */
+static APTR copy_history(struct mon_data *v)
 {
-    const char *dot = strrchr(path, '.'), *file = (const char *)FilePart((CONST_STRPTR)path);
-    int n, stem;
-    snprintf(buf, len, "%s", path);
-    if (!dot || dot <= file)
-        dot = path + strlen(path);
-    stem = (int)(dot - path);
-    for (n = 2; n < 1000 && exists(buf); n++)
-        snprintf(buf, len, "%.*s-%d%s", stem, path, n, dot);
+    unsigned long n, first, part;
+    size_t size;
+    UBYTE *block, *p;
+    int i;
+    ObtainSemaphoreShared(&mon.sem);
+    n = mon.d.used;
+    first = (mon.d.head + mon.d.rows - n) % (mon.d.rows ? mon.d.rows : 1);
+    part = mon.d.rows - first < n ? mon.d.rows - first : n;
+    size = mon.d.nseries * sizeof(*mon.d.s) + MON_MAX_EVENTS * sizeof(*mon.d.ev) +
+           n * (sizeof(double) + sizeof(*mon.d.kept) + mon.d.nseries * (sizeof(double) + 1)) + 64;
+    if ((block = p = AllocVec(size, MEMF_ANY)))
+    {
+#define COPY(to, from, item) \
+        (to) = (APTR)p; \
+        CopyMem((from) + first, p, part * (item)); \
+        CopyMem((from), p + part * (item), (n - part) * (item)); \
+        p += n * (item)
+        *v = mon.d;
+        v->s = (APTR)p;
+        CopyMem(mon.d.s, p, mon.d.nseries * sizeof(*mon.d.s));
+        p += mon.d.nseries * sizeof(*mon.d.s);
+        v->ev = (APTR)p;
+        CopyMem(mon.d.ev, p, MON_MAX_EVENTS * sizeof(*mon.d.ev));
+        p += MON_MAX_EVENTS * sizeof(*mon.d.ev);
+        COPY(v->t, mon.d.t, sizeof(double));
+        for (i = 0; i < v->nseries; i++)
+            if (mon.d.s[i].hist)
+            {
+                COPY(v->s[i].hist, mon.d.s[i].hist, sizeof(double));
+            }
+        COPY(v->kept, mon.d.kept, sizeof(*mon.d.kept));
+        for (i = 0; i < v->nseries; i++)
+            if (mon.d.s[i].state)
+            {
+                COPY(v->s[i].state, mon.d.s[i].state, 1);
+            }
+#undef COPY
+        v->rows = n ? n : 1;
+        v->used = n;
+        v->head = 0;
+    }
+    ReleaseSemaphore(&mon.sem);
+    return block;
 }
 
-/* The rows kept in memory. The delay statistics of a row are kept as its
-   largest and average delay only, so the other columns stay empty. */
+struct export
+{
+    struct gi_out out;
+    char *err;
+    size_t errlen, used;
+    char piece[32768];
+};
+
+static int export_flush(struct export *x)
+{
+    size_t n = x->used;
+    x->used = 0;
+    return gi_out_write(&x->out, x->piece, n, x->err, x->errlen);
+}
+
+static int export_put(void *user, const char *text, size_t len)
+{
+    struct export *x = user;
+    if (x->used + len > sizeof(x->piece) && !export_flush(x))
+        return 0;
+    memcpy(x->piece + x->used, text, len);      /* a line is shorter than a piece */
+    x->used += len;
+    return 1;
+}
+
 int mon_session_export(const char *path, char *err, size_t len)
 {
-    BPTR fh;
-    long i, n;
-    int k, ok = 1;
-    static char b[24000];
-    static struct mon_csv c;
     static struct mon_data view;
-    struct mon_series *s;
-    if (!(fh = Open((CONST_STRPTR)path, MODE_NEWFILE)))
+    static char b[24000];
+    struct export *x;
+    APTR block = NULL;
+    int ok = 0;
+    if (!mon.d.s)
     {
-        snprintf(err, len, "cannot create %s (error %ld)", path, (long)IoErr());
+        snprintf(err, len, "there is no history yet");
         return 0;
     }
-    if (!(s = AllocVec(MON_MAX_SERIES * sizeof(*s), MEMF_ANY)))
+    if (!(x = AllocVec(sizeof(*x), MEMF_ANY)) || !(block = copy_history(&view)))
+        snprintf(err, len, "not enough memory for a copy of the history");
+    else
     {
-        Close(fh);
-        snprintf(err, len, "out of memory");
-        return 0;
-    }
-    ObtainSemaphoreShared(&mon.sem);
-    view = mon.d;
-    memcpy(s, mon.d.s, mon.d.nseries * sizeof(*s));
-    ReleaseSemaphore(&mon.sem);
-    view.s = s;
-    /* here the delays are ordinary columns */
-    for (k = 0; k < view.nseries; k++)
-        if (s[k].src == MON_SRC_DELAY)
-            s[k].src = MON_SRC_SYSTEM;
-    k = mon_csv_header(&c, &view, mon.cfg.card, b, sizeof(b));
-    ok = k > 0 && Write(fh, b, k) == k;
-    n = (long)view.used;
-    for (i = 0; ok && i < n; i++)
-    {
-        double t;
-        int j;
-        ObtainSemaphoreShared(&mon.sem);
-        t = mon_row_time(&mon.d, i);
-        for (j = 0; j < view.nseries; j++)
+        x->err = err;
+        x->errlen = len;
+        x->used = 0;
+        if (gi_out_begin(&x->out, path, err, len))
         {
-            float v = mon_row_value(&mon.d, j, i);
-            s[j].fresh = !isnan(v);
-            s[j].status = s[j].fresh ? MON_OK : MON_WAITING;
-            s[j].cur = v;
+            snprintf(err, len, "a line of the history is too long");
+            ok = mon_csv_history(&view, &mon.wall, mon.cfg.card, export_put, x, b, sizeof(b)) && export_flush(x);
+            if ((ok = gi_out_end(&x->out, ok, err, len)))
+                err[0] = 0;
         }
-        ReleaseSemaphore(&mon.sem);
-        k = mon_csv_row(&c, &view, &mon.wall, mon.cfg.card, t, NULL, b, sizeof(b));
-        ok = k > 0 && Write(fh, b, k) == k;
     }
-    for (i = 0; ok && i < (long)mon_event_count(&view); i++)
-    {
-        k = mon_csv_event(&c, &view, &mon.wall, mon.cfg.card, mon_event_at(&view, (unsigned long)i), b, sizeof(b));
-        ok = k > 0 && Write(fh, b, k) == k;
-    }
-    if (!ok)
-        snprintf(err, len, "cannot write %s (error %ld)", path, (long)IoErr());
-    if (!Close(fh) && ok)
-    {
-        ok = 0;
-        snprintf(err, len, "cannot finish %s", path);
-    }
-    FreeVec(s);
+    if (block)
+        FreeVec(block);
+    if (x)
+        FreeVec(x);
     return ok;
 }
 
@@ -1293,8 +1350,10 @@ int mon_save_set(const char *drawer, const gj *report, int with_csv, char *err, 
     char *text;
     size_t n = 0;
     BPTR l;
-    int ok = 1;
-    if (!exists(drawer))
+    int ok = 1, is = gi_exists(drawer, err, len);
+    if (is < 0)
+        return 0;
+    if (!is)
     {
         if (!(l = CreateDir((CONST_STRPTR)drawer)))
         {
@@ -1303,6 +1362,8 @@ int mon_save_set(const char *drawer, const gj *report, int with_csv, char *err, 
         }
         UnLock(l);
     }
+    /* what is said when a text could not be made */
+    snprintf(err, len, "out of memory");
 #define IN(name) (snprintf(path, sizeof(path), "%s", drawer), AddPart((STRPTR)path, (CONST_STRPTR)(name), sizeof(path)), path)
     if (report)
     {
@@ -1318,9 +1379,10 @@ int mon_save_set(const char *drawer, const gj *report, int with_csv, char *err, 
     }
     if (ok && with_csv)
         ok = mon_session_export(IN("monitor.csv"), err, len);
-    if (ok && (text = mon_session_summary(&n)))
+    if (ok && mon.d.s)
     {
-        ok = gi_save_file(IN("summary.txt"), text, n, err, len);
+        text = mon_session_summary(&n);
+        ok = text && gi_save_file(IN("summary.txt"), text, n, err, len);
         free(text);
     }
 #undef IN
