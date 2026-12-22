@@ -8,6 +8,7 @@
  * in their own processes and never wait for this one.
  */
 #include "mon_gui.h"
+#include "helpobj.h"
 #include "mon_aros.h"
 #include "gpuinfo.h"
 
@@ -341,6 +342,7 @@ static void render(Object *obj, struct RastPort *rp, int w, int h)
     struct cols c;
     double t0;
     char b[64], when[40];
+    int labels_to;
     int i, y, bottom;
     unsigned long n;
 
@@ -390,11 +392,12 @@ static void render(Object *obj, struct RastPort *rp, int w, int h)
     draw_axis(rp, &c, bottom, t0);
 
     /* marks, with their number, and the cursor */
+    labels_to = 0;
     ObtainSemaphoreShared(&mon.sem);
     for (n = 0; n < mon_event_count(&mon.d); n++)
     {
         const struct mon_event *e = mon_event_at(&mon.d, n);
-        int x, l;
+        int x, l, lx;
         const char *colon;
         if (e->type != MON_EV_MARK || e->t_ms < t0 || e->t_ms > W.end_ms)
             continue;
@@ -403,7 +406,12 @@ static void render(Object *obj, struct RastPort *rp, int w, int h)
         colon = strchr(e->text, ':');
         snprintf(b, sizeof(b), "%.*s", colon ? (int)(colon - e->text) : 20, e->text);
         l = TextLength(rp, (CONST_STRPTR)b, strlen(b));
-        text(rp, x + l + 3 < w ? x + 2 : x - l - 2, 2, l + 2, 0, P_INK, b);
+        /* marks close together: the first keeps its label, the line stays */
+        lx = x + l + 3 < w ? x + 2 : x - l - 2;
+        if (lx < labels_to)
+            continue;
+        text(rp, lx, 2, l + 2, 0, P_INK, b);
+        labels_to = lx + l + 6;
     }
     ReleaseSemaphore(&mon.sem);
     if (W.cursor_on && W.cursor_ms >= t0 && W.cursor_ms <= W.end_ms)
@@ -1088,22 +1096,15 @@ void mon_gui_update(void)
 
 static Object *btn(const char *label, const char *help, int id)
 {
-    Object *b = MUI_MakeObject(MUIO_Button, (IPTR)label);
-    const char *u = strchr(label, '_');
-    if (!b)
-        return NULL;
-    set(b, MUIA_CycleChain, 1);
-    set(b, MUIA_ShortHelp, (IPTR)help);
-    if (u && u[1])
-        set(b, MUIA_ControlChar, (IPTR)(unsigned char)(u[1] | 32));
-    DoMethod(b, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)W.app, 2, MUIM_Application_ReturnID, id);
+    Object *b = help_button(label, help);
+    if (b)
+        DoMethod(b, MUIM_Notify, MUIA_Pressed, FALSE, (IPTR)W.app, 2, MUIM_Application_ReturnID, id);
     return b;
 }
 
 static Object *cyc(const char **names, int active, const char *help, int id)
 {
-    Object *c = CycleObject, MUIA_Cycle_Entries, (IPTR)names, MUIA_Cycle_Active, active, MUIA_CycleChain, 1,
-        MUIA_ShortHelp, (IPTR)help, End;
+    Object *c = help_cycle(names, active, 0, help);
     if (c)
         DoMethod(c, MUIM_Notify, MUIA_Cycle_Active, MUIV_EveryTime, (IPTR)W.app, 2, MUIM_Application_ReturnID, id);
     return c;
@@ -1146,9 +1147,8 @@ int mon_gui_add(Object *app)
             Child, HGroup,
                 Child, (IPTR)(W.record = MUI_MakeObject(MUIO_Checkmark, (IPTR)"")),
                 Child, Label2("Record to"),
-                Child, (IPTR)(W.path = StringObject, StringFrame, MUIA_String_MaxLen, 256, MUIA_CycleChain, 1,
-                    MUIA_String_Contents, (IPTR)"RAM:gpu.csv",
-                    MUIA_ShortHelp, (IPTR)"CSV file written while the session runs", End),
+                Child, (IPTR)(W.path = help_string(256, "RAM:gpu.csv",
+                    "CSV file written while the session runs")),
                 Child, (IPTR)pick,
                 Child, (IPTR)(W.csv = btn("Save _CSV...", "Save the history in memory as one file", IDM_SAVECSV)),
                 Child, (IPTR)(W.set = btn("Save s_et...", "Save report, history and summary in a new drawer", IDM_SAVESET)),

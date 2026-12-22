@@ -17,6 +17,7 @@
 #include "platform.h"
 #include "gpuinfo.h"
 #include "gui.h"
+#include "helpobj.h"
 #include "probe_run.h"
 #include "collect.h"
 #include "launch.h"
@@ -1429,21 +1430,6 @@ void gi_gui_status(const char *text)
 
 /*** Building the window *****************************************************/
 
-static Object *button(const char *label, const char *help)
-{
-    Object *b = MUI_MakeObject(MUIO_Button, (IPTR)label);
-    const char *u = strchr(label, '_');
-    if (b)
-    {
-        set(b, MUIA_CycleChain, 1);
-        set(b, MUIA_ShortHelp, (IPTR)help);
-        /* the underlined letter presses the button */
-        if (u && u[1])
-            set(b, MUIA_ControlChar, (IPTR)(unsigned char)((u[1] >= 'A' && u[1] <= 'Z') ? u[1] + 32 : u[1]));
-    }
-    return b;
-}
-
 static Object *rowlist(Object **list)
 {
     return ListviewObject,
@@ -1499,6 +1485,8 @@ static int build(void)
             mode_cycle[i] = gi_mode_label(i);
         mode_cycle[i] = NULL;
     }
+    if (!help_open())
+        return 0;
     strip = MUI_MakeObject(MUIO_MenustripNM, (IPTR)menu, 0);
 
     G.app = ApplicationObject,
@@ -1545,13 +1533,13 @@ static int build(void)
                     End,
                 End,
                 Child, HGroup,
-                    Child, (IPTR)(G.btnCollect = button("_Collect again", "Take a new passive snapshot (no OpenGL)")),
-                    Child, (IPTR)(G.btnNotes = button("_Notes...", "Program, symptom and steps for the report")),
-                    Child, (IPTR)(G.btnProbe = button("_Render test...", "Run the optional OpenGL test after saving the passive report")),
-                    Child, (IPTR)(btnDiag = button("Open_GL...", "Compare presentation modes and start a program with one")),
-                    Child, (IPTR)(btnMon = button("_Monitor...", "Readings, processor load and delays over time")),
-                    Child, (IPTR)(G.btnCopy = button("Co_py", "Copy the section shown to the clipboard")),
-                    Child, (IPTR)(G.btnSave = button("_Save...", "Save as text and JSON")),
+                    Child, (IPTR)(G.btnCollect = help_button("_Collect again", "Take a new passive snapshot (no OpenGL)")),
+                    Child, (IPTR)(G.btnNotes = help_button("_Notes...", "Program, symptom and steps for the report")),
+                    Child, (IPTR)(G.btnProbe = help_button("_Render test...", "Run the optional OpenGL test after saving the passive report")),
+                    Child, (IPTR)(btnDiag = help_button("Open_GL...", "Compare presentation modes and start a program with one")),
+                    Child, (IPTR)(btnMon = help_button("_Monitor...", "Readings, processor load and delays over time")),
+                    Child, (IPTR)(G.btnCopy = help_button("Co_py", "Copy the section shown to the clipboard")),
+                    Child, (IPTR)(G.btnSave = help_button("_Save...", "Save as text and JSON")),
                 End,
             End,
         End),
@@ -1578,9 +1566,9 @@ static int build(void)
                     Child, (IPTR)(G.nPres = CycleObject, MUIA_Cycle_Entries, (IPTR)presentations, MUIA_CycleChain, 1, End),
                 End,
                 Child, HGroup,
-                    Child, (IPTR)(bOk = button("_Use", "Put these notes into the report")),
+                    Child, (IPTR)(bOk = help_button("_Use", "Put these notes into the report")),
                     Child, HSpace(0),
-                    Child, (IPTR)(bCancel = button("_Cancel", "Keep the notes as they were")),
+                    Child, (IPTR)(bCancel = help_button("_Cancel", "Keep the notes as they were")),
                 End,
             End,
         End),
@@ -1595,13 +1583,11 @@ static int build(void)
                     MUIA_Text_SetMin, FALSE, End),
                 Child, HGroup,
                     Child, Label1("_Mode"),
-                    Child, (IPTR)(G.dMode = CycleObject, MUIA_Cycle_Entries, (IPTR)mode_cycle, MUIA_CycleChain, 1,
-                        MUIA_ControlChar, 'm',
-                        MUIA_Disabled, !MODES_SUPPORTED,
-                        MUIA_ShortHelp, (IPTR)"Scan-out setting for the test or the program started here", End),
-                    Child, (IPTR)(G.dTest = button("_Test mode", "Run the render test in the mode chosen")),
-                    Child, (IPTR)(G.dAll = button("Test _all modes", "Current settings first, then scan-out 3, 2 and off if that can differ")),
-                    Child, (IPTR)(G.dStop = button("_Stop", "Stop waiting for the test")),
+                    Child, (IPTR)(G.dMode = help_cycle(mode_cycle, 0, 'm',
+                        "Scan-out setting for the test or the program started here")),
+                    Child, (IPTR)(G.dTest = help_button("_Test mode", "Run the render test in the mode chosen")),
+                    Child, (IPTR)(G.dAll = help_button("Test _all modes", "Current settings first, then scan-out 3, 2 and off if that can differ")),
+                    Child, (IPTR)(G.dStop = help_button("_Stop", "Stop waiting for the test")),
                 End,
                 Child, ListviewObject,
                     MUIA_VertWeight, 60,
@@ -1623,9 +1609,8 @@ static int build(void)
                 Child, ColGroup(2),
                     Child, Label2("Program"),
                     Child, PopaslObject,
-                        MUIA_Popstring_String, (IPTR)(G.dProg = StringObject, StringFrame, MUIA_String_MaxLen, 256,
-                            MUIA_CycleChain, 1,
-                            MUIA_ShortHelp, (IPTR)"Full path of the program, for example SYS:Games/Quake/Quake", End),
+                        MUIA_Popstring_String, (IPTR)(G.dProg = help_string(256, "",
+                            "Full path of the program, for example SYS:Games/Quake/Quake")),
                         MUIA_Popstring_Button, (IPTR)PopButton(MUII_PopFile),
                         ASLFR_TitleText, (IPTR)"Program to start",
                     End,
@@ -1633,14 +1618,14 @@ static int build(void)
                     Child, HGroup,
                         Child, (IPTR)(G.dArgs = StringObject, StringFrame, MUIA_String_MaxLen, 256, MUIA_CycleChain, 1,
                             End),
-                        Child, (IPTR)(G.dStart = button("Start _program", "Start the program with the mode chosen")),
+                        Child, (IPTR)(G.dStart = help_button("Start _program", "Start the program with the mode chosen")),
                     End,
                 End,
                 Child, (IPTR)(G.dStatus = TextObject, TextFrame, MUIA_Background, MUII_TextBack,
                     MUIA_Text_SetMin, FALSE, End),
                 Child, HGroup,
                     Child, HSpace(0),
-                    Child, (IPTR)(dClose = button("C_lose", "Close this window")),
+                    Child, (IPTR)(dClose = help_button("C_lose", "Close this window")),
                 End,
             End,
         End),
@@ -1654,10 +1639,10 @@ static int build(void)
                 Child, (IPTR)(G.cstatus = TextObject, TextFrame, MUIA_Background, MUII_TextBack, End),
                 Child, (IPTR)rowlist(&G.crows),
                 Child, HGroup,
-                    Child, (IPTR)(cCopy = button("Co_py", "Copy the comparison to the clipboard")),
-                    Child, (IPTR)(cSave = button("_Save...", "Save the comparison as text or JSON")),
+                    Child, (IPTR)(cCopy = help_button("Co_py", "Copy the comparison to the clipboard")),
+                    Child, (IPTR)(cSave = help_button("_Save...", "Save the comparison as text or JSON")),
                     Child, HSpace(0),
-                    Child, (IPTR)(cClose = button("C_lose", "Close this window")),
+                    Child, (IPTR)(cClose = help_button("C_lose", "Close this window")),
                 End,
             End,
         End),
@@ -1665,6 +1650,7 @@ static int build(void)
 
     if (!G.app)
         return 0;
+    set(G.dMode, MUIA_Disabled, !MODES_SUPPORTED);
 
     DoMethod(G.win, MUIM_Notify, MUIA_Window_CloseRequest, TRUE, (IPTR)G.app, 2, MUIM_Application_ReturnID,
              MUIV_Application_ReturnID_Quit);
@@ -1909,6 +1895,7 @@ out:
     if (G.app)
         MUI_DisposeObject(G.app);
     mon_gui_free_class();
+    help_close();
     gj_free(G.snap);
     gj_free(G.cmp);
     if (IFFParseBase)
