@@ -42,7 +42,7 @@ samples between its readings have an empty field and no entry in `not_ok`.
 Readings that are not available at the start have no column; the summary lists
 them with the reason.
 
-Events: `delay` (10 ms or longer), `mark`, `start`, `pause`, `resume`, `reset`, `stop`, `lost`
+Events: `delay` (20 ms or longer), `mark`, `start`, `pause`, `resume`, `reset`, `stop`, `lost`
 and `back` (a reading went away or returned), `stale`, `new` (a reading
 appeared), `clock` (timer.device's clock and the processor counter moved apart),
 `file` (writing works again after an error), `interval`.
