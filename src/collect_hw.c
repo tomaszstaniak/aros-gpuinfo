@@ -667,6 +667,8 @@ static void mem_tag(gj *mem, const char *key, IPTR v, const char *source)
 {
     if (v == (IPTR)~0)
         gj_set(mem, key, gi_meas_none("unavailable", "not reported by the driver", source));
+    else if (v == (IPTR)~1)
+        gj_set(mem, key, gi_meas_none("unavailable", GI_NO_VIDEO_MEMORY, source));
     else
         gj_set(mem, key, gi_meas_int((long long)v, "bytes", source));
 }
@@ -720,6 +722,11 @@ static void add_driver(struct gi_coll *c, gj *list, OOP_Object *o)
     /* The base software class has no memory and no PCI device */
     mem = gj_set_obj(d, "memory");
     OOP_GetAttr(o, aHidd_Gfx_MemoryAttribs, (IPTR *)memTags);
+    v = 0;
+    OOP_GetAttr(o, aHidd_Name, &v);
+    if (gi_memory_is_screen((const char *)v, memTags[0].ti_Data, memTags[1].ti_Data, memTags[2].ti_Data))
+        for (k = 0; k < 4; k++)
+            memTags[k].ti_Data = (IPTR)~1;
     mem_tag(mem, "total", memTags[0].ti_Data, "Gfx MemoryAttribs");
     mem_tag(mem, "free", memTags[1].ti_Data, "Gfx MemoryAttribs");
     mem_tag(mem, "addressable_total", memTags[2].ti_Data, "Gfx MemoryAttribs");

@@ -158,4 +158,6 @@ system time is reported as that.
 GPUInfoTestFiles DIR=RAM:gitest                      about 40 s; sets the system time forward and back by 5 s
 GPUInfoTestFiles DIR=RAM:gitest FULL=Work:drawer     only fills the volume Work: and frees it again
 GPUInfoTestFiles DIR=Work:gitest LONG=70             a 70-minute session with an export every 5 minutes
+GPUInfoTestFiles DIR=RAM:gitest SESSIONS=20          twice 20 sessions in one process, free memory after each
+GPUInfoTestFiles DIR=RAM:gitest RUNS=20              GPUInfo MONITOR 20 times, free memory after each
 ```

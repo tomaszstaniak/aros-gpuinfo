@@ -130,6 +130,11 @@ void gi_format_unit_value(char *buf, size_t len, long long value, long long unit
 const char *gi_pcie_generation(int speed);      /* "Gen3" for code 3, NULL if unknown */
 const char *gi_pcie_gts(int speed);             /* "8.0" (GT/s) */
 int gi_pcie_width_valid(int width);
+/* The driver's memory figures are no video memory: amdgpu.hidd up to 1.5
+   gives the size of its largest screen as both totals and 0 as free */
+#define GI_NO_VIDEO_MEMORY "this driver gives the size of its screen buffer, not of the video memory"
+int gi_memory_is_screen(const char *driver, unsigned long long total, unsigned long long avail,
+                        unsigned long long addressable);
 void gi_pcie_link_fields(unsigned long reg, int *speed, int *width);  /* Link Capabilities or Status */
 const char *gi_pcie_port_type(int type);
 void gi_pcie_link_text(char *buf, size_t len, int speed, int width);  /* "Gen3 x16" */
@@ -195,7 +200,9 @@ int gi_out_write(struct gi_out *o, const char *data, size_t len, char *err, size
 int gi_out_end(struct gi_out *o, int ok, char *err, size_t errlen);
 int gi_exists(const char *path, char *err, size_t errlen);     /* 1, 0, or -1 and why it cannot be told */
 /* A monitoring session writes into this file until the end: nobody replaces it */
-void *gi_recording_begin(const char *path);
+/* Takes the name for a recording before the file exists. NULL and the reason
+   when it cannot; taken: another recording has it */
+void *gi_recording_begin(const char *path, int *taken, char *err, size_t errlen);
 void gi_recording_end(void *recording);
 char *gi_load_file(const char *path, size_t max, size_t *len, char *err, size_t errlen);
 gj *gi_load_report(const char *path, char *err, size_t errlen);

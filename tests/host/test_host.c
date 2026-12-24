@@ -615,6 +615,9 @@ static void test_pcie(void)
     CHECK(!strcmp(b, "PCIe Gen3 x16"), "PCIe Gen3 x16");
     gi_pcie_link_text(b, sizeof(b), 6, 8);
     CHECK(!strcmp(b, "PCIe Gen6 x8"), "PCIe Gen6 x8");
+    CHECK(gi_memory_is_screen("Amdgpu", 8294400, 0, 8294400) && !gi_memory_is_screen("Amdgpu", 4ull << 30, 1 << 20, 4ull << 30) &&
+          !gi_memory_is_screen("nvgfx.hidd", 4ull << 30, 0, 4ull << 30) && !gi_memory_is_screen(NULL, 1, 0, 1),
+          "amdgpu's screen size is not taken for video memory");
     CHECK(!gi_pcie_generation(0) && !gi_pcie_generation(7) && !gi_pcie_width_valid(3) && gi_pcie_width_valid(32),
           "undefined codes are not named");
     CHECK(gi_pcie_gts(4) && !strcmp(gi_pcie_gts(4), "16.0"), "Gen4 16.0 GT/s");

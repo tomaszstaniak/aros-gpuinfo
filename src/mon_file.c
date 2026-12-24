@@ -158,14 +158,19 @@ static void release(void)
     F.parent = NULL;
 }
 
-int mon_file_start(const char *path, char *err, size_t len)
+int mon_file_start(const char *path, void *claim, char *err, size_t len)
 {
     BPTR fh;
     BYTE sig;
+    int taken;
     memset(&F, 0, sizeof(F));
     InitSemaphore(&F.sem);
+    if (!claim && !(claim = gi_recording_begin(path, &taken, err, len)))
+        return 0;
+    F.announced = claim;
     if (strlen(path) >= sizeof(F.path))
     {
+        release();
         snprintf(err, len, "the path of the CSV file is too long");
         return 0;
     }
@@ -176,15 +181,11 @@ int mon_file_start(const char *path, char *err, size_t len)
         LONG code = IoErr();
         if (!Fault(code, NULL, (STRPTR)msg, sizeof(msg)))
             snprintf(msg, sizeof(msg), "error %ld", (long)code);
+        release();
         snprintf(err, len, "cannot create %s: %s", path, msg);
         return 0;
     }
     Close(fh);
-    if (!(F.announced = gi_recording_begin(path)))
-    {
-        snprintf(err, len, "the recording could not be registered (no memory, or 8 are running)");
-        return 0;
-    }
     F.text = AllocVec(ROOM, MEMF_ANY);
     F.copy = AllocVec(ROOM, MEMF_ANY);
     if (!F.text || !F.copy || (sig = AllocSignal(-1)) < 0)

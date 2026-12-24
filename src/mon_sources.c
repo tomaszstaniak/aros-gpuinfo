@@ -199,6 +199,7 @@ static void read_memory(OOP_Object *o, const char *card, const char *name, int n
         { tHidd_Gfx_MemTotal, ~0 },
         { tHidd_Gfx_MemFree,  ~0 },
         { tHidd_Gfx_MemClock, ~0 },
+        { tHidd_Gfx_MemAddressableTotal, ~0 },
         { TAG_DONE, 0 }
     };
     char key[128], src[72];
@@ -209,6 +210,13 @@ static void read_memory(OOP_Object *o, const char *card, const char *name, int n
     if (total == (IPTR)~0 || !total)
         return;                 /* the session says that nobody reports it */
     snprintf(src, sizeof(src), "%s, video memory", name);
+    if (gi_memory_is_screen(name, total, avail, tags[3].ti_Data))
+    {
+        snprintf(key, sizeof(key), "%s/%s#%d/vram/used", card, name, nth);
+        publish(key, card, "Video memory used", src, MON_R_VRAM_USED, MON_U_BYTES, 0, MON_UNAVAILABLE, 0, -1,
+                GI_NO_VIDEO_MEMORY);
+        return;
+    }
     if (avail == (IPTR)~0 || avail > total)
     {
         snprintf(key, sizeof(key), "%s/%s#%d/vram/used", card, name, nth);
@@ -458,7 +466,7 @@ int mon_worker_main(const char *address)
     S->worker = FindTask(NULL);
     Permit();
 
-    while (!S->quit)
+    for (;;)
     {
         while (!S->quit && S->answered != S->asked)
         {
@@ -483,11 +491,15 @@ int mon_worker_main(const char *address)
                 Signal(S->client, S->client_sig);
             Permit();
         }
-        if (!S->quit)
-            Wait(S->worker_sig);
+        /* A new session may take this process over until worker_gone is set:
+           the last look at quit and the end are one step */
+        Forbid();
+        if (S->quit)
+            break;
+        Permit();
+        Wait(S->worker_sig);
     }
-    /* The last of the two frees the share */
-    Forbid();
+    /* Still under Forbid. The last of the two frees the share */
     S->worker = NULL;
     S->worker_gone = 1;
     orphan = S->client_gone;

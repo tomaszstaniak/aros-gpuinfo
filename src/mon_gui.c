@@ -235,7 +235,7 @@ static void draw_row(struct RastPort *rp, const struct cols *c, int index, int y
         snprintf(b, sizeof(b), "%s%s%s", mon_status_name(s.status), *s.reason ? ": " : "", s.reason);
     text(rp, 4, y + 1 + c->fh, c->name - 8, 0, P_INK2, b);
     hline(rp, 0, c->gx + c->gw, y + c->row - 1, P_GRID);
-    if (s.status == MON_UNAVAILABLE)
+    if (s.status == MON_UNAVAILABLE || (s.last_ok_ms < 0 && *s.reason))
     {
         text(rp, c->now, y + 1, c->gx + c->gw - c->now, 0, P_INK2, s.reason);
         return;
@@ -887,7 +887,7 @@ static void start(void)
             status_text("Enter a file name for the recording, or switch it off.");
             return;
         }
-        if (!mon_unused_name(p, cfg.csv, sizeof(cfg.csv), err, sizeof(err)))
+        if (!(cfg.claim = mon_claim_name(p, cfg.csv, sizeof(cfg.csv), err, sizeof(err))))
         {
             char b[360];
             snprintf(b, sizeof(b), "Not started: %.340s.", err);
@@ -897,6 +897,7 @@ static void start(void)
     }
     if (!gi_gui_program(cfg.prog, sizeof(cfg.prog)))
     {
+        gi_recording_end(cfg.claim);
         status_text("The program's own file was not found.");
         return;
     }
@@ -942,7 +943,7 @@ static void save_set(void)
     if (!gi_gui_ask_file(W.win, "Drawer for report, history and summary", 1, "gpuinfo-session", path, sizeof(path)))
         return;
     status_text("Saving...");
-    if (mon_unused_name(path, drawer, sizeof(drawer), err, sizeof(err)) && mon_save_set(drawer, r, 1, err, sizeof(err)))
+    if (mon_new_drawer(path, drawer, sizeof(drawer), err, sizeof(err)) && mon_save_set(drawer, r, 1, err, sizeof(err)))
     {
         W.unsaved = 0;
         snprintf(msg, sizeof(msg), "Saved %.200s: %shistory and summary.", drawer, r ? "report, " : "");

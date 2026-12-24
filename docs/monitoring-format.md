@@ -92,11 +92,23 @@ copy is freed after saving.
 All files are written as `gpuinfo-new-<n>.tmp` in the same drawer first. The old
 file is renamed to `gpuinfo-old-<n>.tmp` for the moment of the exchange and
 deleted last. A file into which any running GPUInfo records is not replaced: each
-recording is announced as a public message port named `GPUInfo recording <n>`.
+recording is announced as a public message port named `GPUInfo recording <n>`
+(at most 8 at a time). The port is there before the file is created, so copies of
+GPUInfo that start together get different names.
 
 ## Session drawer
 
 `SESSION=drawer` and "Save set..." write `report.json` and `report.txt` (the
 passive report), `monitor.csv` and `summary.txt` (minimum, average, maximum
 and source of every reading, delay statistics, the largest delays, events,
-readings that were not available and why).
+readings that were not available and why). The drawer is always a new one. It has
+its own recording, so `SESSION` and `CSV` cannot be given together (return code 10,
+nothing is written).
+
+## A driver that does not answer
+
+The columns of a CSV file are fixed after the first reading. GPUInfo waits up to
+3 seconds for it. A source that has not answered by then has the state "no answer",
+and the usual readings of a card (temperature, power, voltage, fan) still get
+columns, which stay empty until it answers. Other readings that appear later go to
+the column `other`.

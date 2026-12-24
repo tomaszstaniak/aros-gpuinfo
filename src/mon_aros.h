@@ -94,7 +94,9 @@ struct mon_share
 int mon_worker_main(const char *address);
 
 /*** The CSV file */
-int  mon_file_start(const char *path, char *err, size_t len);   /* creates it; 0 and the reason on failure */
+/* Creates it; 0 and the reason on failure. claim: from mon_claim_name, or
+   NULL to take the name here; it ends with the file or the failure */
+int  mon_file_start(const char *path, void *claim, char *err, size_t len);
 int  mon_file_put(const char *text, size_t len);                /* never waits; 0: no room, text dropped */
 void mon_file_flush(void);
 unsigned long mon_file_stop(void);              /* writes what is left, waits for the process; rows that did not get in */
@@ -108,6 +110,7 @@ struct mon_config
     int delay_only;                     /* no sensors, no driver is called */
     char card[24];                      /* "" = all */
     char csv[300];                      /* "" = none */
+    void *claim;                        /* csv's, from mon_claim_name; mon_session_start takes it over */
     char prog[300];                     /* this program's file */
 };
 struct mon_session
@@ -144,6 +147,12 @@ char *mon_session_summary(size_t *len);
 int  mon_session_export(const char *path, char *err, size_t len);
 /* path, or path with -2, -3... before the suffix when it exists. 0: err says why there is none */
 int  mon_unused_name(const char *path, char *buf, size_t len, char *err, size_t errlen);
+
+/* The same for a new recording: the name is taken at once, so that no other
+   GPUInfo gets it. NULL: err says why; else for mon_config.claim */
+void *mon_claim_name(const char *path, char *buf, size_t len, char *err, size_t errlen);
+/* A new drawer, numbered in the same way; it is made here. 0: err */
+int  mon_new_drawer(const char *path, char *buf, size_t len, char *err, size_t errlen);
 
 /* drawer/report.json, report.txt, monitor.csv, summary.txt */
 #include "json.h"

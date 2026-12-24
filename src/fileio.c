@@ -9,7 +9,9 @@
  * A file that a monitoring session is recording into is never replaced. The
  * recorder closes it between two pieces, so the file system does not protect
  * it. Each recording is therefore announced as a public port that carries the
- * full path, which other running copies of GPUInfo see as well.
+ * full path, which other running copies of GPUInfo see as well. The port is
+ * there before the file is, so two copies that start together never take the
+ * same name.
  */
 #include "platform.h"
 #include "gpuinfo.h"
@@ -85,28 +87,69 @@ static void recording_name(char *b, size_t len, int i)
     snprintf(b, len, "GPUInfo recording %d", i + 1);
 }
 
-void *gi_recording_begin(const char *path)
+/* Volume, drawers and name of a file that need not exist yet; path itself
+   when its drawer cannot be found */
+static void full_name(const char *path, char *buf, size_t len)
+{
+    char drawer[PATH_ROOM];
+    LONG code;
+    BPTR l = quiet_lock(path, &code);
+    int ok = 0;
+    if (l)
+        ok = NameFromLock(l, (STRPTR)buf, (LONG)len) != 0;
+    else
+    {
+        /* not PathPart: "sub//name" is in the drawer above sub, and "sub/" is not */
+        size_t n = (size_t)((const char *)FilePart((CONST_STRPTR)path) - path);
+        if (n > 1 && path[n - 1] == '/' && path[n - 2] != '/' && path[n - 2] != ':')
+            n--;
+        if (n < sizeof(drawer))
+        {
+            memcpy(drawer, path, n);
+            drawer[n] = 0;
+            if ((l = quiet_lock(drawer, &code)))
+                ok = NameFromLock(l, (STRPTR)buf, (LONG)len) && AddPart((STRPTR)buf, FilePart((CONST_STRPTR)path), (LONG)len);
+        }
+    }
+    if (l)
+        UnLock(l);
+    if (!ok)
+        snprintf(buf, len, "%s", path);
+}
+
+/* Is a recording announced under this full name? Under Forbid */
+static int announced(const char *full)
+{
+    char name[32];
+    int i;
+    for (i = 0; i < MAX_RECORDINGS; i++)
+    {
+        struct recording *r;
+        recording_name(name, sizeof(name), i);
+        if ((r = (struct recording *)FindPort((CONST_STRPTR)name)) && !strcasecmp(r->path, full))
+            return 1;
+    }
+    return 0;
+}
+
+void *gi_recording_begin(const char *path, int *taken, char *err, size_t errlen)
 {
     struct recording *r = AllocVec(sizeof(*r), MEMF_PUBLIC | MEMF_CLEAR);
-    LONG code;
-    BPTR l;
     int i;
+    *taken = 0;
     if (!r)
-        return NULL;
-    if ((l = quiet_lock(path, &code)))
     {
-        if (!NameFromLock(l, (STRPTR)r->path, sizeof(r->path)))
-            r->path[0] = 0;
-        UnLock(l);
+        snprintf(err, errlen, "not enough memory for the recording");
+        return NULL;
     }
-    if (!r->path[0])
-        snprintf(r->path, sizeof(r->path), "%s", path);
+    full_name(path, r->path, sizeof(r->path));
     r->port.mp_Node.ln_Type = NT_MSGPORT;
     r->port.mp_Node.ln_Name = (APTR)r->name;
     r->port.mp_Flags = PA_IGNORE;
     NEWLIST(&r->port.mp_MsgList);
     Forbid();
-    for (i = 0; i < MAX_RECORDINGS; i++)
+    *taken = announced(r->path);
+    for (i = 0; i < MAX_RECORDINGS && !*taken; i++)
     {
         recording_name(r->name, sizeof(r->name), i);
         if (!FindPort((CONST_STRPTR)r->name))
@@ -116,8 +159,12 @@ void *gi_recording_begin(const char *path)
         }
     }
     Permit();
-    if (i == MAX_RECORDINGS)
+    if (*taken || i == MAX_RECORDINGS)
     {
+        if (*taken)
+            snprintf(err, errlen, "a session is recording into %s", path);
+        else
+            snprintf(err, errlen, "%d recordings are running already", MAX_RECORDINGS);
         FreeVec(r);
         return NULL;
     }
@@ -175,7 +222,17 @@ static int may_replace(const char *path, int *old, char *err, size_t errlen)
     int ok = 0;
     *old = 0;
     if (!l && code == ERROR_OBJECT_NOT_FOUND)
-        return 1;
+    {
+        /* a recording may be about to make it */
+        char full[PATH_ROOM];
+        full_name(path, full, sizeof(full));
+        Forbid();
+        ok = !announced(full);
+        Permit();
+        if (!ok)
+            snprintf(err, errlen, "a session is recording into %s. Choose another name", path);
+        return ok;
+    }
     if (!l)
     {
         SetIoErr(code);

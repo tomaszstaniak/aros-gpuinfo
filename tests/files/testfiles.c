@@ -4,6 +4,10 @@
  * for the readings. Not packaged.
  *
  *   GPUInfoTestFiles DIR=RAM:gitest [LONG=<minutes>] [FULL=<dir on the volume to fill>]
+ *                    [SESSIONS=<n>] [RUNS=<n>]
+ *
+ * SESSIONS: n sessions one after the other in this process, RUNS: GPUInfo
+ * MONITOR n times; both with the free memory after each.
  *
  * Everything it makes is inside DIR (and FULL) and is deleted by name.
  */
@@ -316,6 +320,185 @@ static void test_recording(void)
     DeleteFile((CONST_STRPTR)in("set"));
 }
 
+/* GPUInfo with these arguments, not waited for; its text goes to out */
+static void run(const char *prog, const char *args, const char *out)
+{
+    char cmd[700];
+    snprintf(cmd, sizeof(cmd), "\"%s\" %s", prog, args);
+    SystemTags((CONST_STRPTR)cmd, SYS_Asynch, TRUE, SYS_Input, (IPTR)Open((CONST_STRPTR)"NIL:", MODE_OLDFILE), SYS_Output,
+               (IPTR)Open((CONST_STRPTR)out, MODE_NEWFILE), TAG_DONE);
+}
+
+static int times(const char *path, const char *what)
+{
+    char *t = text_of(path), *p;
+    int n = 0;
+    for (p = t; p && (p = strstr(p, what)); p++)
+        n++;
+    free(t);
+    return n;
+}
+
+/* The recording is whole: one session's header, start and stop */
+static int whole(const char *path)
+{
+    return times(path, "elapsed_ms") == 1 && times(path, "stopped") == 1 && times(path, "sample,") > 2;
+}
+
+#define TOGETHER 4
+static void test_together(void)
+{
+    struct mon_config c;
+    char name[400], set[300], args[500], what[80];
+    int i, n, claimed;
+    LONG rc;
+    void *a, *b;
+    a = mon_claim_name(in("c.csv"), name, sizeof(name), err, sizeof(err));
+    CHECK(a && !strcasecmp(name, in("c.csv")), "a name is taken before the file exists");
+    CHECK(!save(in("C.csv"), "x"), "a report does not take its place");
+    b = mon_claim_name(in("sub//c.csv"), name, sizeof(name), err, sizeof(err));
+    CHECK(b && strstr(name, "c-2.csv"), "the next recording gets a number");
+    gi_recording_end(a);
+    gi_recording_end(b);
+    a = mon_claim_name(in("c.csv"), name, sizeof(name), err, sizeof(err));
+    CHECK(a && !strcasecmp(name, in("c.csv")), "a name given back is free again");
+    gi_recording_end(a);
+
+    begin(&c, in("one.csv"));
+    err[0] = 0;
+    CHECK(mon.state != MON_ST_IDLE && !begin(&c, in("two.csv")) && gi_exists(in("two.csv"), err, sizeof(err)) == 0,
+          "a second session in one program is refused");
+    wait_rows(4);
+    finish();
+    CHECK(whole(in("one.csv")), "the first one is not disturbed");
+    DeleteFile((CONST_STRPTR)in("one.csv"));
+
+    for (i = 0; i < TOGETHER; i++)
+    {
+        snprintf(args, sizeof(args), "MONITOR LATENCY QUIET INTERVAL=250 DURATION=3 CSV=%s", in("same.csv"));
+        run(c.prog, args, "NIL:");
+        snprintf(args, sizeof(args), "MONITOR LATENCY QUIET INTERVAL=250 DURATION=3 SESSION=%s", in("ses"));
+        run(c.prog, args, "NIL:");
+    }
+    Delay(250);
+    for (i = 1; i <= TOGETHER; i++)
+    {
+        mon_name_numbered(in("same.csv"), i, name, sizeof(name));
+        for (n = 0; n < 150 && !whole(name); n++)
+            Delay(10);
+        snprintf(what, sizeof(what), "CSV %d of %d started together is whole", i, TOGETHER);
+        CHECK(whole(name), what);
+        mon_name_numbered(in("ses"), i, set, sizeof(set));
+        snprintf(name, sizeof(name), "%s/monitor.csv", set);
+        for (n = 0; n < 150 && !whole(name); n++)
+            Delay(10);
+        snprintf(name, sizeof(name), "%s/summary.txt", set);
+        for (n = 0; n < 50 && !times(name, "Largest"); n++)
+            Delay(10);
+        claimed = times(name, "Largest") > 0;
+        snprintf(name, sizeof(name), "%s/monitor.csv", set);
+        snprintf(what, sizeof(what), "session %d of %d started together is whole", i, TOGETHER);
+        CHECK(whole(name) && claimed, what);
+    }
+    mon_name_numbered(in("same.csv"), i, name, sizeof(name));
+    CHECK(!gi_exists(name, err, sizeof(err)), "and there is no other file");
+    Delay(50);
+    for (i = 1; i <= TOGETHER; i++)
+    {
+        static const char *const files[] = { "report.json", "report.txt", "monitor.csv", "summary.txt" };
+        mon_name_numbered(in("same.csv"), i, name, sizeof(name));
+        DeleteFile((CONST_STRPTR)name);
+        mon_name_numbered(in("ses"), i, set, sizeof(set));
+        for (n = 0; n < 4; n++)
+        {
+            snprintf(name, sizeof(name), "%s/%s", set, files[n]);
+            DeleteFile((CONST_STRPTR)name);
+        }
+        DeleteFile((CONST_STRPTR)set);
+    }
+
+    snprintf(args, sizeof(args), "\"%s\" MONITOR QUIET DURATION=2 CSV=%s SESSION=%s", c.prog, in("both.csv"), in("both"));
+    rc = SystemTags((CONST_STRPTR)args, TAG_DONE);
+    CHECK(rc == RETURN_ERROR && !gi_exists(in("both.csv"), err, sizeof(err)) && !gi_exists(in("both"), err, sizeof(err)),
+          "SESSION with CSV is refused and leaves nothing");
+    mon_session_free();
+}
+
+/* Free memory after each of n sessions. The first ones may load things that
+   stay (libraries, fonts, buffers), so the growth counts from the third. */
+#define WARM 3
+static long left_kb(void)
+{
+    Delay(50);                  /* processes that are ending */
+    return (long)(AvailMem(MEMF_ANY) >> 10);
+}
+
+static void memory_result(long first, long last, int n, const char *what)
+{
+    char b[120];
+    printf("      %ld KB less after %d than after %d\n", first - last, n, WARM);
+    snprintf(b, sizeof(b), "%s: less than 4 KB each stays", what);
+    CHECK(n <= WARM || first - last < 4 * (n - WARM), b);
+}
+
+static void test_sessions(int n)
+{
+    struct mon_config c;
+    char *text;
+    size_t len;
+    int i, ok = 1, keep;
+    long start = left_kb(), first = start, now = start;
+    for (keep = 0; keep < 2; keep++)        /* 1: as the window does, freed only at the end */
+    {
+        for (i = 1; i <= n; i++)
+        {
+            ok &= begin(&c, in("s.csv"));
+            wait_rows(6);
+            ok &= mon_session_export(in("e.csv"), err, sizeof(err));
+            finish();
+            ok &= whole(in("s.csv")) && !mon.csv_dropped;
+            text = mon_session_summary(&len);
+            ok &= text != NULL;
+            free(text);
+            if (!keep)
+                mon_session_free();
+            DeleteFile((CONST_STRPTR)in("s.csv"));
+            DeleteFile((CONST_STRPTR)in("e.csv"));
+            now = left_kb();
+            if (i == WARM)
+                first = now;
+            printf("      %s %2d: %ld KB free, %+ld\n", keep ? "kept" : "freed", i, now, now - start);
+            fflush(stdout);
+        }
+        CHECK(ok, "every session ran and was recorded");
+        memory_result(first, now, n, keep ? "sessions without freeing" : "sessions");
+    }
+    mon_session_free();
+    printf("      %+ld KB at the end\n", left_kb() - start);
+}
+
+static void test_runs(int n)
+{
+    char prog[300], cmd[700];
+    int i, ok = 1;
+    long start = left_kb(), first = start, now = start;
+    NameFromLock(GetProgramDir(), (STRPTR)prog, sizeof(prog));
+    AddPart((STRPTR)prog, (CONST_STRPTR)"GPUInfo", sizeof(prog));
+    snprintf(cmd, sizeof(cmd), "\"%s\" MONITOR QUIET INTERVAL=250 DURATION=2 CSV=%s", prog, in("r.csv"));
+    for (i = 1; i <= n; i++)
+    {
+        ok &= SystemTags((CONST_STRPTR)cmd, TAG_DONE) == 0 && whole(in("r.csv"));
+        DeleteFile((CONST_STRPTR)in("r.csv"));
+        now = left_kb();
+        if (i == WARM)
+            first = now;
+        printf("      run %2d: %ld KB free, %+ld\n", i, now, now - start);
+        fflush(stdout);
+    }
+    CHECK(ok, "every run returned 0 and wrote its file");
+    memory_result(first, now, n, "GPUInfo MONITOR");
+}
+
 /* The volume of d is filled; a save must fail and leave the old file */
 static void test_full(const char *d)
 {
@@ -403,8 +586,8 @@ static void test_long(long minutes)
 
 int main(void)
 {
-    IPTR a[3] = { 0, 0, 0 };
-    struct RDArgs *rd = ReadArgs((CONST_STRPTR)"DIR/A,LONG/K/N,FULL/K", (APTR)a, NULL);
+    IPTR a[5] = { 0, 0, 0, 0, 0 };
+    struct RDArgs *rd = ReadArgs((CONST_STRPTR)"DIR/A,LONG/K/N,FULL/K,SESSIONS/K/N,RUNS/K/N", (APTR)a, NULL);
     BPTR l;
     if (!rd)
         return RETURN_FAIL;
@@ -416,10 +599,19 @@ int main(void)
         UnLock(l);
     if (a[1] && *(LONG *)a[1] > 0)
         test_long(*(LONG *)a[1]);
+    else if (a[3] || a[4])
+    {
+        if (a[3])
+            test_sessions((int)*(LONG *)a[3]);
+        if (a[4])
+            test_runs((int)*(LONG *)a[4]);
+        DeleteFile((CONST_STRPTR)dir);
+    }
     else if (!a[2])
     {
         if ((l = CreateDir((CONST_STRPTR)in("sub"))))
             UnLock(l);
+        test_together();
         test_recording();
         DeleteFile((CONST_STRPTR)in("sub"));
         DeleteFile((CONST_STRPTR)dir);

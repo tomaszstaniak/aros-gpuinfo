@@ -4,6 +4,7 @@
  *   GPUInfo MONITOR [INTERVAL=1000] [DURATION=300] [CSV=RAM:gpu.csv]
  *           [LATENCY] [ADAPTER=01:00.0] [SESSION=Work:hdmi] [QUIET]
  *
+ * SESSION records into its drawer, so it does not go with CSV.
  * One line per reading. Ctrl-C ends the session in order: the CSV file is
  * completed and the summary printed. Ctrl-E sets a mark, as Ctrl+Alt+M
  * does in any program.
@@ -109,6 +110,12 @@ int mon_shell(const struct mon_shell_args *a)
         rc = RETURN_ERROR;
         goto out;
     }
+    if (a->session && a->csv)
+    {
+        fprintf(stderr, "GPUInfo: SESSION records into its own drawer; give either SESSION or CSV\n");
+        rc = RETURN_ERROR;
+        goto out;
+    }
     if (a->adapter)
         snprintf(cfg.card, sizeof(cfg.card), "%s", a->adapter);
     if (!program(cfg.prog, sizeof(cfg.prog)))
@@ -122,17 +129,9 @@ int mon_shell(const struct mon_shell_args *a)
         struct gi_options opts;
         gj *r;
         int ok;
-        if (!mon_unused_name(a->session, set, sizeof(set), err, sizeof(err)))
-        {
-            fprintf(stderr, "GPUInfo: %s\n", err);
-            set[0] = 0;
-            rc = RETURN_ERROR;
-            goto out;
-        }
         memset(&opts, 0, sizeof(opts));
         opts.entry = "shell";
         r = gi_collect(&opts, NULL, NULL);
-        ok = r && mon_save_set(set, r, 0, err, sizeof(err));
         if (cfg.card[0] && r)
         {
             const gj *c = gj_path(r, "pci.display_controllers");
@@ -147,10 +146,12 @@ int mon_shell(const struct mon_shell_args *a)
                 goto out;
             }
         }
+        snprintf(err, sizeof(err), "out of memory");
+        ok = r && mon_new_drawer(a->session, set, sizeof(set), err, sizeof(err)) && mon_save_set(set, r, 0, err, sizeof(err));
         gj_free(r);
         if (!ok)
         {
-            fprintf(stderr, "GPUInfo: %s\n", r ? err : "out of memory");
+            fprintf(stderr, "GPUInfo: %s\n", err);
             rc = RETURN_ERROR;
             goto out;
         }
@@ -162,7 +163,7 @@ int mon_shell(const struct mon_shell_args *a)
             goto out;
         }
     }
-    if (a->csv && !mon_unused_name(a->csv, cfg.csv, sizeof(cfg.csv), err, sizeof(err)))
+    if (a->csv && !(cfg.claim = mon_claim_name(a->csv, cfg.csv, sizeof(cfg.csv), err, sizeof(err))))
     {
         fprintf(stderr, "GPUInfo: %s\n", err);
         rc = RETURN_ERROR;

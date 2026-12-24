@@ -9,6 +9,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 /*** PCI Express ************************************************************/
 
@@ -156,6 +157,12 @@ void gi_format_hz(char *buf, size_t len, unsigned long long hz)
         snprintf(buf, len, "%llu.%03llu kHz", hz / 1000ull, hz % 1000ull);
     else
         snprintf(buf, len, "%llu Hz", hz);
+}
+
+int gi_memory_is_screen(const char *driver, unsigned long long total, unsigned long long avail,
+                        unsigned long long addressable)
+{
+    return driver && !strncasecmp(driver, "amdgpu", 6) && !avail && total == addressable;
 }
 
 /*** Emulated and paravirtual devices ***************************************/

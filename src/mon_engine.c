@@ -61,7 +61,8 @@ static struct
     ULONG disp, disp_known;
     double disp_t;
     struct { long long value; mon_ticks at; int have; } last[MON_KINDS][MON_MAX_CHAN];
-    int placeholders;
+    int placeholders, told[MON_KINDS];
+    int got[MON_KINDS];         /* the reading process has answered in this session */
     unsigned long marks_made;
     char line[24000];
 } E;
@@ -595,6 +596,7 @@ static void read_shares(double t)
         if (s->asked == s->answered)
         {
             late = 0;
+            E.got[k] = 1;
             if (E.warned[k])
             {
                 E.warned[k] = 0;
@@ -618,44 +620,59 @@ static void read_shares(double t)
     }
 }
 
+/* What is known about a source that nobody could be asked about yet:
+   0 it has answered, 1 it has not, 2 its process was not started */
+static int unheard(int kind)
+{
+    return E.got[kind] ? 0 : E.share[kind] ? 1 : 2;
+}
+
 /* What a card could have and nobody reports, with the reason: missing is
-   shown as missing */
+   shown as missing. As long as a source has not answered, "nobody reports
+   it" is not known, and that is said instead. */
 static void add_placeholders(void)
 {
     static const struct
     {
-        int role, unit;
+        int kind, role, unit;
         const char *label, *why;
     } want[] =
     {
-        { MON_R_TEMP,      MON_U_CELSIUS, "GPU temperature",   "no sensor in the system declares this card" },
-        { MON_R_POWER,     MON_U_WATTS,   "Board power",       "no sensor in the system declares this card" },
-        { MON_R_VOLT,      MON_U_VOLTS,   "Core voltage",      "no sensor in the system declares this card" },
-        { MON_R_FAN_RPM,   MON_U_RPM,     "Fan speed",         "no sensor in the system declares this card" },
-        { MON_R_VRAM_USED, MON_U_BYTES,   "Video memory used", "no driver that declares this card reports its memory" },
-        { MON_R_GPULOAD,   MON_U_PERCENT, "GPU load",          "no AROS driver publishes it" },
-        { MON_R_GPUCLOCK,  MON_U_HZ,      "GPU clock",         "no AROS driver publishes it" },
-        { MON_R_MEMCLOCK,  MON_U_HZ,      "Memory clock",      "no AROS driver publishes it" },
+        { MON_KIND_SENSORS, MON_R_TEMP,      MON_U_CELSIUS, "GPU temperature",   "no sensor in the system declares this card" },
+        { MON_KIND_SENSORS, MON_R_POWER,     MON_U_WATTS,   "Board power",       "no sensor in the system declares this card" },
+        { MON_KIND_SENSORS, MON_R_VOLT,      MON_U_VOLTS,   "Core voltage",      "no sensor in the system declares this card" },
+        { MON_KIND_SENSORS, MON_R_FAN_RPM,   MON_U_RPM,     "Fan speed",         "no sensor in the system declares this card" },
+        { MON_KIND_CARD,    MON_R_VRAM_USED, MON_U_BYTES,   "Video memory used", "no driver that declares this card reports its memory" },
+        { MON_KIND_SENSORS, MON_R_GPULOAD,   MON_U_PERCENT, "GPU load",          "no AROS driver publishes it" },
+        { MON_KIND_SENSORS, MON_R_GPUCLOCK,  MON_U_HZ,      "GPU clock",         "no AROS driver publishes it" },
+        { MON_KIND_CARD,    MON_R_MEMCLOCK,  MON_U_HZ,      "Memory clock",      "no AROS driver publishes it" },
 #if GI_HAVE_DISPLAY_CLASS
-        { MON_R_VBLANK,    MON_U_HZ,      "Frames shown",      "no driver that declares this card counts frames" },
+        { MON_KIND_CARD,    MON_R_VBLANK,    MON_U_HZ,      "Frames shown",      "no driver that declares this card counts frames" },
 #else
-        { MON_R_VBLANK,    MON_U_HZ,      "Frames shown",      "this system has no frame counter" },
+        { MON_KIND_CARD,    MON_R_VBLANK,    MON_U_HZ,      "Frames shown",      "this system has no frame counter" },
 #endif
     };
-    int c, i, k;
-    if (E.placeholders || !mon.ncards)
+    int c, i, k, how, changed = 0;
+    if (!mon.ncards)
+        return;
+    for (k = 0; k < MON_KINDS; k++)
+        changed |= E.told[k] != unheard(k);
+    if (E.placeholders && !changed)
         return;
     for (k = 0; k < MON_KINDS; k++)
         if (E.share[k] && E.share[k]->asked != E.share[k]->answered && !E.warned[k])
             return;
     E.placeholders = 1;
+    for (k = 0; k < MON_KINDS; k++)
+        E.told[k] = unheard(k);
     for (c = 0; c < mon.ncards; c++)
         for (i = 0; i < (int)(sizeof(want) / sizeof(want[0])); i++)
         {
             char key[64];
             struct mon_series *s;
             for (k = 0; k < mon.d.nseries; k++)
-                if (mon.d.s[k].role == want[i].role && !strcmp(mon.d.s[k].card, mon.cards[c].addr))
+                if (mon.d.s[k].role == want[i].role && !strcmp(mon.d.s[k].card, mon.cards[c].addr) &&
+                    strncmp(mon.d.s[k].key, "none/", 5))
                     break;
             if (k < mon.d.nseries)
                 continue;
@@ -664,7 +681,12 @@ static void add_placeholders(void)
             if (s)
             {
                 s->role = want[i].role;
-                mon_no_value(s, MON_UNAVAILABLE, want[i].why);
+                how = E.told[want[i].kind];
+                if (how == 1)
+                    mon_no_value(s, MON_STALE, "the driver has not answered since the session started");
+                else
+                    mon_no_value(s, MON_UNAVAILABLE,
+                                 how ? "the process that reads it could not be started" : want[i].why);
             }
         }
 }
@@ -816,6 +838,7 @@ static void session_process(void)
     struct timerequest *tr = port ? (struct timerequest *)CreateIORequest(port, sizeof(*tr)) : NULL;
     int timer = tr && !OpenDevice((CONST_STRPTR)TIMERNAME, UNIT_MICROHZ, (struct IORequest *)tr, 0);
     int running = 0, k, was_paused = 0;
+    void *claim = mon.cfg.claim;
     char err[200];
     double next;
     ULONG psig = port ? 1UL << port->mp_SigBit : 0, xsig;
@@ -829,11 +852,12 @@ static void session_process(void)
     {
         E.cmd_sig = 1UL << cs;
         E.work_sig = 1UL << ws;
-        if (mon.cfg.csv[0] && !mon_file_start(mon.cfg.csv, err, sizeof(err)))
-            ;
+        if (mon.cfg.csv[0] && !mon_file_start(mon.cfg.csv, claim, err, sizeof(err)))
+            claim = NULL;
         else
         {
-            E.csv_on = mon.cfg.csv[0] != 0;
+            if ((E.csv_on = mon.cfg.csv[0] != 0))
+                claim = NULL;
             running = mon_delay_start(mon.cfg.period_ms, err, sizeof(err));
         }
     }
@@ -847,7 +871,12 @@ static void session_process(void)
     xsig = cxport ? 1UL << cxport->mp_SigBit : 0;
     if (!mon.cfg.delay_only)
         for (k = 0; k < MON_KINDS; k++)
+        {
             start_reader(k);
+            if (!E.share[k])
+                snprintf(mon.status, sizeof(mon.status), "The process that reads the %s could not be started. "
+                         "The other values go on.", k == MON_KIND_CARD ? "cards" : "sensors");
+        }
     /* The first reading finds the sensors; the columns are set after it */
     for (k = 0; k < 30 && waiting_for() && !E.stop; k++)
         Delay(5);
@@ -989,6 +1018,8 @@ static void session_process(void)
     event(mon.d.now_ms, MON_EV_STOP, 0, 0, "stopped");
     ReleaseSemaphore(&mon.sem);
 end:
+    gi_recording_end(claim);
+    mon.cfg.claim = NULL;
     hotkey_close();
     end_readers();
     if (running)
@@ -1043,24 +1074,44 @@ static void free_history(void)
 static void init_once(void)
 {
     static int done;
-    if (done)
-        return;
-    InitSemaphore(&mon.sem);
-    InitSemaphore(&E.marksem);
-    done = 1;
+    Forbid();
+    if (!done)
+    {
+        InitSemaphore(&mon.sem);
+        InitSemaphore(&E.marksem);
+        done = 1;
+    }
+    Permit();
+}
+
+static int not_started(const struct mon_config *cfg)
+{
+    gi_recording_end(cfg->claim);
+    mon.state = MON_ST_IDLE;
+    return 0;
 }
 
 int mon_session_start(const struct mon_config *cfg, struct Task *client, ULONG sig, char *err, size_t len)
 {
     struct DateStamp ds;
+    int idle;
     init_once();
-    if (mon.state != MON_ST_IDLE)
+    /* looked at and taken in one step: of two that start together one wins */
+    Forbid();
+    if ((idle = mon.state == MON_ST_IDLE))
     {
+        mon.state = MON_ST_STARTING;
+        E.task = NULL;
+    }
+    Permit();
+    if (!idle)
+    {
+        gi_recording_end(cfg->claim);
         snprintf(err, len, "monitoring is running already");
         return 0;
     }
     if (!mon_clock_init(err, len))
-        return 0;
+        return not_started(cfg);
     ObtainSemaphore(&mon.sem);
     free_history();
     {
@@ -1088,7 +1139,7 @@ int mon_session_start(const struct mon_config *cfg, struct Task *client, ULONG s
         free_history();
         ReleaseSemaphore(&mon.sem);
         snprintf(err, len, "not enough memory for the history");
-        return 0;
+        return not_started(cfg);
     }
     ReleaseSemaphore(&mon.sem);
     E.client = client;
@@ -1098,14 +1149,12 @@ int mon_session_start(const struct mon_config *cfg, struct Task *client, ULONG s
     E.t0 = mon_now();
     mon.wall.days = ds.ds_Days;
     mon.wall.ms = ds.ds_Minute * 60000L + ds.ds_Tick * 20L;
-    mon.state = MON_ST_STARTING;
     if (!CreateNewProcTags(NP_Entry, (IPTR)session_process, NP_Name, (IPTR)"GPUInfo monitoring", NP_Priority, 1,
                            NP_StackSize, 131072, NP_Input, 0, NP_Output, 0, NP_CloseInput, FALSE, NP_CloseOutput, FALSE,
                            TAG_DONE))
     {
-        mon.state = MON_ST_IDLE;
         snprintf(err, len, "the monitoring process could not be started");
-        return 0;
+        return not_started(cfg);
     }
     return 1;
 }
@@ -1195,8 +1244,11 @@ char *mon_session_summary(size_t *len)
     ObtainSemaphoreShared(&mon.sem);
     notes[0] = 0;
     for (k = 0; k < MON_KINDS && !mon.cfg.delay_only; k++)
-        n += (size_t)snprintf(notes + n, sizeof(notes) - n, "%-18s every %ld ms, the last reading took %.2f ms\n",
-                              names[k], mon.cfg.interval_ms * mon.every[k], mon.read_ms[k]);
+        if (E.got[k])
+            n += (size_t)snprintf(notes + n, sizeof(notes) - n, "%-18s every %ld ms, the last reading took %.2f ms\n",
+                                  names[k], mon.cfg.interval_ms * mon.every[k], mon.read_ms[k]);
+        else
+            n += (size_t)snprintf(notes + n, sizeof(notes) - n, "%-18s never, there was no answer\n", names[k]);
     i.wall = mon.wall;
     i.interval_ms = mon.cfg.interval_ms;
     i.period_ms = mon.cfg.period_ms;
@@ -1230,6 +1282,69 @@ int mon_unused_name(const char *path, char *buf, size_t len, char *err, size_t e
             return 0;
         if (!is)
             return 1;
+    }
+    snprintf(err, errlen, "%.200s and its numbers up to 999 are in use", path);
+    buf[0] = 0;
+    return 0;
+}
+
+void *mon_claim_name(const char *path, char *buf, size_t len, char *err, size_t errlen)
+{
+    int n, is, taken;
+    void *claim;
+    for (n = 1; n < 1000; n++)
+    {
+        if (!mon_name_numbered(path, n, buf, len))
+        {
+            snprintf(err, errlen, strlen(path) + 5 >= len ? "the path is too long" : "a file name is missing");
+            return NULL;
+        }
+        /* first the name, then the look at the volume: the other way round
+           somebody could take it in between */
+        if (!(claim = gi_recording_begin(buf, &taken, err, errlen)))
+        {
+            if (taken)
+                continue;
+            return NULL;
+        }
+        if (!(is = gi_exists(buf, err, errlen)))
+            return claim;
+        gi_recording_end(claim);
+        if (is < 0)
+            return NULL;
+    }
+    snprintf(err, errlen, "%.200s and its numbers up to 999 are in use", path);
+    buf[0] = 0;
+    return NULL;
+}
+
+int mon_new_drawer(const char *path, char *buf, size_t len, char *err, size_t errlen)
+{
+    char msg[96];
+    int n;
+    for (n = 1; n < 1000; n++)
+    {
+        BPTR l;
+        LONG code;
+        if (!mon_name_numbered(path, n, buf, len))
+        {
+            snprintf(err, errlen, strlen(path) + 5 >= len ? "the path is too long" : "a drawer name is missing");
+            return 0;
+        }
+        /* fails when the name exists, so nobody else can have made it */
+        if ((l = CreateDir((CONST_STRPTR)buf)))
+        {
+            UnLock(l);
+            return 1;
+        }
+        code = IoErr();
+        if (code != ERROR_OBJECT_EXISTS && gi_exists(buf, err, errlen) <= 0)
+        {
+            if (!code || !Fault(code, NULL, (STRPTR)msg, sizeof(msg)))
+                snprintf(msg, sizeof(msg), "error %ld", (long)code);
+            snprintf(err, errlen, "cannot make the drawer %.200s: %.90s", buf, msg);
+            return 0;
+        }
     }
     snprintf(err, errlen, "%.200s and its numbers up to 999 are in use", path);
     buf[0] = 0;

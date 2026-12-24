@@ -122,7 +122,9 @@ What is read, where the system has it:
   - frames shown per second, counted by the display driver
   - the counters of the VirGL driver and their increase per second
 
-A reading that is not available says why. It is never shown as 0. GPU
+A reading that is not available says why. It is never shown as 0. When a
+driver has not answered since the session started, GPUInfo says that; the
+reading appears as soon as the driver answers. GPU
 load, GPU clock and memory clock are not available on any AROS driver yet.
 
   Card            which card's readings are shown
@@ -180,9 +182,12 @@ From a Shell:
                                      only the wake-up delays
   GPUInfo MONITOR DURATION=600 SESSION=Work:hdmi
                                      report, history and summary in a new
-                                     drawer
+                                     drawer; not together with CSV
   ADAPTER=01:00.0                    only this card
   QUIET                              no lines; the files are written
+
+An existing file or drawer is kept and the new one gets a number, also when
+several copies of GPUInfo start at the same time.
 
 INTERVAL is in milliseconds, DURATION in seconds. Ctrl-C ends the session
 in order: the file is completed and the summary printed. Ctrl-E sets a
