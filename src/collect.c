@@ -9,6 +9,7 @@
 #include "collect.h"
 #include "gpuinfo.h"
 
+#include <dos/dostags.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -305,6 +306,78 @@ static void stamp_sensors(gj *report, long duration_ms)
         gj_put(s, "read_duration_ms", gj_int(duration_ms));
 }
 
+/*** Sensor values, read in a process of their own ***************************/
+
+#define SENSORS_WAIT_S 10
+
+/* This program's file, when it was started from a Shell; the window starts
+   such a process for every report */
+static int own_file(char *buf, size_t len)
+{
+    char name[108];
+    if (!Cli() || !GetProgramName((STRPTR)name, sizeof(name)) || !NameFromLock(GetProgramDir(), (STRPTR)buf, (LONG)len))
+        return 0;
+    return AddPart((STRPTR)buf, FilePart((CONST_STRPTR)name), (LONG)len) != 0;
+}
+
+static const char *nz_reason(const gj *set)
+{
+    const char *r = gj_get_s(gj_get(set, "sensors"), "reason");
+    return r ? r : "values read in a process of their own";
+}
+
+/* What the report says when nobody answered */
+static gj *no_sensors(const char *reason, int objects)
+{
+    gj *set = gj_obj(), *s = gj_set_obj(set, "sensors");
+    gj_set_str(s, "status", "no answer");
+    gj_set_str(s, "reason", reason);
+    gj_set_int(s, "object_count", objects);
+    gj_set_arr(set, "drivers");
+    gj_set(set, "virgl_provider", gj_null());
+    return set;
+}
+
+/* GPUInfo SENSORS writes the set and then the DONEFILE. A driver that never
+   answers keeps that process waiting, not this one. The time is counted in
+   Delay(), because timesync may move the clock by hours. */
+static gj *sensors_apart(const char *prog, int objects)
+{
+    static unsigned long serial;
+    char json[64], ready[64], cmd[600], err[300];
+    BPTR in, out;
+    gj *set = NULL;
+    int i, there = 0;
+    serial++;
+    snprintf(json, sizeof(json), "T:GPUInfo-first-%08lx-%lu.json", (unsigned long)(IPTR)FindTask(NULL), serial);
+    snprintf(ready, sizeof(ready), "T:GPUInfo-first-%08lx-%lu.done", (unsigned long)(IPTR)FindTask(NULL), serial);
+    DeleteFile((CONST_STRPTR)json);
+    DeleteFile((CONST_STRPTR)ready);
+    snprintf(cmd, sizeof(cmd), "\"%s\" SENSORS QUIET REPORT=\"%s\" DONEFILE=\"%s\"", prog, json, ready);
+    in = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE);
+    out = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
+    if (SystemTags((CONST_STRPTR)cmd, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out, SYS_Asynch, TRUE, NP_StackSize, 262144,
+                   TAG_DONE) == -1)
+    {
+        if (in)
+            Close(in);
+        if (out)
+            Close(out);
+        return no_sensors("the process that reads them could not be started", objects);
+    }
+    for (i = 0; i < SENSORS_WAIT_S * 25 && !(there = gi_exists(ready, err, sizeof(err)) == 1); i++)
+        Delay(2);
+    if (!there)
+    {
+        snprintf(err, sizeof(err), "a sensor driver did not answer within %d seconds", SENSORS_WAIT_S);
+        return no_sensors(err, objects);
+    }
+    set = gi_load_sensors(json, err, sizeof(err));
+    DeleteFile((CONST_STRPTR)json);
+    DeleteFile((CONST_STRPTR)ready);
+    return set ? set : no_sensors("the process that reads them gave no result", objects);
+}
+
 gj *gi_collect(const struct gi_options *opts, gi_progress_fn progress, void *ud)
 {
     struct gi_coll c;
@@ -312,10 +385,11 @@ gj *gi_collect(const struct gi_options *opts, gi_progress_fn progress, void *ud)
     long start = gi_now_ms();
     time_t t = time(NULL);
     struct tm *tm = localtime(&t);
-    char when[32];
+    char when[32], prog[300];
     int i;
 
     memset(&c, 0, sizeof(c));
+    c.apart = own_file(prog, sizeof(prog));
     if (!(c.report = gj_obj()))
         return NULL;
     c.opts = opts;
@@ -348,6 +422,19 @@ gj *gi_collect(const struct gi_options *opts, gi_progress_fn progress, void *ud)
             progress(ud, steps[i].name);
         steps[i].fn(&c);
         gi_log_step(&c, steps[i].name, c.step_status, gi_now_ms() - t0, c.step_note);
+    }
+    if (c.apart && c.nsensors)
+    {
+        long t0 = gi_now_ms();
+        gj *set;
+        if (progress)
+            progress(ud, "sensors");
+        set = sensors_apart(prog, c.nsensors);
+        gi_apply_sensor_set(c.report, set);
+        gj_remove(gj_get(c.report, "sensors"), "generation");      /* it is the first reading */
+        gi_log_step(&c, "sensors", !strcmp(gj_get_s(gj_get(set, "sensors"), "status"), "ok") ? "ok" : "error",
+                    gi_now_ms() - t0, nz_reason(set));
+        gj_free(set);
     }
     stamp_sensors(c.report, -1);
 

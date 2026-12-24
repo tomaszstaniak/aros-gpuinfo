@@ -150,9 +150,10 @@ static void sensors_line(const gj *r, const char *addr, struct facts *fs)
     }
     if (!any)
     {
-        fact(fs, "Sensors", "", 0, "%s", gj_path(r, "sensors.status") &&
-             strcmp(nz(gj_get_s(gj_get(r, "sensors"), "status"), ""), "ok") ?
-             "telemetry is not available on this system" : "no sensor declares that it measures this card");
+        const char *st = nz(gj_get_s(gj_get(r, "sensors"), "status"), "ok");
+        fact(fs, "Sensors", "", 0, "%s", !strcmp(st, "no answer") ?
+             nz(gj_get_s(gj_get(r, "sensors"), "reason"), "no answer") :
+             strcmp(st, "ok") ? "telemetry is not available on this system" : "no sensor declares that it measures this card");
         return;
     }
     {

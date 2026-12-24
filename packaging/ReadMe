@@ -101,6 +101,9 @@ Using it from a Shell
   GPUInfo MONITOR CSV=RAM:gpu.csv    readings over time (see Monitoring)
   GPUInfo GUI                        the window
 
+A sensor driver that does not answer holds a report up for at most 10
+seconds; the report then says so and has everything else.
+
 Return codes: 0 done, 5 COMPARE found differences or a CSV file has rows
 missing, 10 a file could not be read or written, 20 no report could be
 made.

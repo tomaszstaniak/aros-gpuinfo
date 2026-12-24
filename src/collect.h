@@ -27,6 +27,7 @@ struct gi_coll
     UWORD hidd_revision;
     int relations;                  /* hiddclass.hidd 1.3 or later */
     int light;                      /* sensors only: no mode lists */
+    int apart;                      /* sensor values are read in another process, not here */
     char step_note[200];
     const char *step_status;
 

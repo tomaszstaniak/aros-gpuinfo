@@ -83,6 +83,7 @@ GPUInfo SENSORS QUIET REPORT=RESULTS:out/sensors.json
 Echo "sensors $RC" >>RESULTS:out/rc.txt
 GPUInfo MONITOR DURATION=4 QUIET CSV=RESULTS:out/monitor.csv
 Echo "monitor $RC" >>RESULTS:out/rc.txt
+Wait 5
 Echo "GPUINFO-Q35-DONE" >SER:
 SCRIPT
 mmd -i "$fat" ::in ::in/Data

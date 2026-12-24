@@ -588,6 +588,14 @@ static const gj *sensor_match(const gj *from, const gj *s, const gj *to)
 static void compare_sensors(struct cmp *c, const gj *g, const gj *b)
 {
     const gj *og = gj_path(g, "sensors.objects"), *ob = gj_path(b, "sensors.objects"), *x, *y;
+    const char *sg = nz(gj_get_s(gj_get(g, "sensors"), "status"), "ok"), *sb = nz(gj_get_s(gj_get(b, "sensors"), "status"), "ok");
+    if (!strcmp(sg, "no answer") || !strcmp(sb, "no answer"))
+    {
+        /* not read is not absent */
+        if (strcmp(sg, sb))
+            change(c, "sensors", "all", "status", sg, sb, NULL);
+        return;
+    }
     for (x = og ? og->first : NULL; x; x = x->next)
     {
         char kx[200];

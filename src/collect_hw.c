@@ -582,6 +582,8 @@ static void add_sensor(struct gi_coll *c, gj *list, OOP_Object *o)
     gj_set_int(s, "entry_count", (long long)count);
     if (count > 64)
         count = 64;
+    if (c->apart)
+        return;
     for (i = 0; i < count; i++)
     {
         CONST_STRPTR eid = NULL;
