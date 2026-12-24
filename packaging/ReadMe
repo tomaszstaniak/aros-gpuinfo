@@ -78,6 +78,11 @@ Using it from a Shell
                                      warnings
   GPUInfo JSON                       the report as JSON
   GPUInfo SENSORS REPORT=RAM:s.json  only the sensors, as JSON
+  GPUInfo EDID=monitor.bin           what a monitor says about itself, from
+                                     a file with its EDID (the raw bytes);
+                                     its serial number only with SERIAL
+  GPUInfo EDID=a.bin WITH=b.bin      how two EDIDs differ, for example of a
+                                     monitor alone and behind a grabber
   GPUInfo REPORT=RAM:gpu.txt         saved to a file (JSON with JSON)
   GPUInfo APP="Program" SYMPTOM="what is wrong" STEPS="how" WINDOW
                                      the same with your notes; FULLSCREEN

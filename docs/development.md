@@ -11,6 +11,7 @@
 | `src/compare.c` | comparison of two reports |
 | `src/gui.c` | the Zune window |
 | `src/helpobj.c` | buttons and other gadgets whose help bubble does not take the click |
+| `src/edid.c` | EDID and CTA-861 decoding and comparison, without AROS (tested on the host) |
 | `src/monitor.c` | monitoring without AROS: history, statistics, delay histogram, CSV, summary (tested on the host) |
 | `src/mon_delay.c` | the clock and the task that measures wake-up delays |
 | `src/mon_sources.c` | one process per kind of source (cards, sensors), so a stuck driver stops only its own readings |

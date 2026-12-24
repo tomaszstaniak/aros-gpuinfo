@@ -395,6 +395,9 @@ static void test_text(void)
     mon_scale(9, 54000, 57000, &a, &z); CHECK(a <= 54000 && z >= 57000 && a > 40000, "temperature scale shows the change");
     mon_scale(9, 0, 0, &a, &z); CHECK(z > a, "a scale is never empty");
     mon_scale(9, 54000, 54000, &a, &z); CHECK(a <= 54000 && z >= 54000 && z > a, "scale of a constant");
+    CHECK(mon_role_of("GPU Load", "GPU Load", 3) == MON_R_GPULOAD && mon_role_of("GPU Engines", "Load", 3) == MON_R_GPULOAD &&
+          mon_role_of("GPU Engines", "Memory Load", 3) == MON_R_NONE && mon_role_of("CPU", "Load", 3) == MON_R_NONE,
+          "a driver's GPU load is recognised");
     CHECK(mon_role_of("GPU Fan", "Duty", 3) == MON_R_FAN_DUTY && mon_role_of("x", "Load", 3) == MON_R_NONE, "roles");
     mon_label_of(MON_R_TEMP, "GPU Thermal Zone", "Temperature", b, sizeof(b)); CHECK(!strcmp(b, "GPU temperature"), b);
     mon_label_of(MON_R_TEMP, "ACPI Thermal Zone", "Temperature", b, sizeof(b)); CHECK(!strcmp(b, "ACPI Thermal Zone: Temperature"), b);

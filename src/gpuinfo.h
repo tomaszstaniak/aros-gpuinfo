@@ -7,7 +7,7 @@
 #include "json.h"
 
 #define GI_NAME            "GPUInfo"
-#define GI_VERSION         "0.4.0"
+#define GI_VERSION         "0.5.0"
 #define GI_VERSION_MAJOR   0
 #define GI_VERSION_MINOR   4
 #define GI_DATE            "22.12.2026"

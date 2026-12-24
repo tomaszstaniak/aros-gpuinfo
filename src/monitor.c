@@ -530,6 +530,20 @@ void mon_scale(int unit, double lo, double hi, double *from, double *to)
 
 /*** Names ******************************************************************/
 
+/* A driver's figure for how busy the GPU as a whole is; not that of its
+   memory controller, video or copy engines */
+static int is_gpu_load(const char *hw, const char *entry)
+{
+    static const char *const part[] = { "Mem", "Video", "Copy", "Enc", "Dec", "Bus", NULL };
+    int i;
+    if (!entry || (!strstr(entry, "Load") && !strstr(entry, "Busy")))
+        return 0;
+    for (i = 0; part[i]; i++)
+        if (strstr(entry, part[i]))
+            return 0;
+    return strstr(entry, "GPU") || (hw && strstr(hw, "GPU"));
+}
+
 int mon_role_of(const char *hw, const char *entry, int unit)
 {
     switch (unit)
@@ -543,6 +557,8 @@ int mon_role_of(const char *hw, const char *entry, int unit)
             return MON_R_FAN_DUTY;
         if (hw && strstr(hw, "Fan"))
             return MON_R_FAN_DUTY;
+        if (is_gpu_load(hw, entry))
+            return MON_R_GPULOAD;
         return MON_R_NONE;
     default: return MON_R_NONE;
     }

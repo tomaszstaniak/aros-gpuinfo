@@ -22,6 +22,9 @@
  *   GPUInfo MONITOR [INTERVAL=ms] [DURATION=s] [CSV=file] [LATENCY]
  *           [ADAPTER=01:00.0] [SESSION=drawer]
  *                                    live monitoring, see mon_shell.c
+ *   GPUInfo EDID=monitor.bin [WITH=other.bin] [SERIAL]
+ *                                    what a monitor's EDID says, or how two
+ *                                    of them differ
  *
  * Return codes: 0 done, 5 COMPARE found differences, 10 a file could not
  * be read or written, 20 the report could not be made at all.
@@ -30,6 +33,7 @@
 #include "gpuinfo.h"
 #include "probe_run.h"
 #include "gui.h"
+#include "edid.h"
 #include "launch.h"
 #include "mon_aros.h"
 
@@ -40,7 +44,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-const char version_tag[] = "$VER: GPUInfo 0.4 (22.12.2026)";
+const char version_tag[] = "$VER: GPUInfo 0.5 (24.12.2026)";
 
 struct Library *OOPBase;
 struct Library *CyberGfxBase;
@@ -50,14 +54,14 @@ enum
     A_JSON, A_REPORT, A_APP, A_APPVERSION, A_SYMPTOM, A_STEPS, A_WINDOW, A_FULLSCREEN,
     A_PROBE, A_PROBETIMEOUT, A_SCANOUT, A_ALLMODES, A_START, A_ARGS, A_COMPARE, A_WITH, A_OPEN, A_GUI, A_QUIET,
     A_ENTRY, A_DONEFILE, A_CARD, A_SENSORS,
-    A_MONITOR, A_INTERVAL, A_DURATION, A_CSV, A_LATENCY, A_ADAPTER, A_SESSION, A_MONWORKER, A_COUNT
+    A_MONITOR, A_INTERVAL, A_DURATION, A_CSV, A_LATENCY, A_ADAPTER, A_SESSION, A_MONWORKER, A_EDID, A_SERIAL, A_COUNT
 };
 
 static const char template_[] =
     "JSON/S,REPORT/K,APP=APPLICATION/K,APPVERSION/K,SYMPTOM/K,STEPS/K,WINDOW/S,FULLSCREEN/S,"
     "PROBE/S,PROBETIMEOUT/K/N,SCANOUT/K,ALLMODES/S,START/K,ARGS/K,COMPARE/K,WITH/K,OPEN/K,GUI/S,QUIET/S,ENTRY/K,"
     "DONEFILE/K,CARD/S,SENSORS/S,"
-    "MONITOR/S,INTERVAL/K/N,DURATION/K/N,CSV/K,LATENCY/S,ADAPTER/K,SESSION/K,MONWORKER/K";
+    "MONITOR/S,INTERVAL/K/N,DURATION/K/N,CSV/K,LATENCY/S,ADAPTER/K,SESSION/K,MONWORKER/K,EDID/K,SERIAL/S";
 
 static void fill_incident(struct gi_incident *inc, IPTR *a)
 {
@@ -175,6 +179,74 @@ static int run_compare(IPTR *a)
     gj_free(cmp);
     gj_free(good);
     gj_free(bad);
+    return rc;
+}
+
+/* An EDID as the display sent it: the raw bytes, as other systems save them */
+static unsigned char *load_edid(const char *path, size_t *len)
+{
+    char err[240], why[160];
+    char *d = gi_load_file(path, EDID_MAX, len, err, sizeof(err));
+    if (!d)
+        fprintf(stderr, "GPUInfo: %s\n", err);
+    else if (!edid_check((const unsigned char *)d, *len, why, sizeof(why)))
+    {
+        fprintf(stderr, "GPUInfo: %s: %s\n", path, why);
+        free(d);
+        d = NULL;
+    }
+    return (unsigned char *)d;
+}
+
+static void edid_json(void *user, const char *key, const char *group, const char *label, const char *value)
+{
+    gj *f = gj_push(user, gj_obj());
+    gj_set_str(f, "key", key);
+    gj_set_str(f, "group", group);
+    gj_set_str(f, "label", label);
+    gj_set_str(f, "value", value);
+}
+
+static int run_edid(IPTR *a)
+{
+    const char *p = (const char *)a[A_EDID], *q = (const char *)a[A_WITH];
+    int serial = a[A_SERIAL] != 0, n = 0, rc = RETURN_ERROR;
+    size_t len, len2 = 0, tl = 0;
+    unsigned char *d = load_edid(p, &len), *e = NULL;
+    char *text = NULL;
+    if (!d)
+        return RETURN_ERROR;
+    if (q && a[A_JSON])
+    {
+        fprintf(stderr, "GPUInfo: the comparison of two EDIDs is made as text only\n");
+        goto end;
+    }
+    if (q && !(e = load_edid(q, &len2)))
+        goto end;
+    if (q)
+        text = edid_compare(d, len, (const char *)FilePart((CONST_STRPTR)p), e, len2,
+                            (const char *)FilePart((CONST_STRPTR)q), serial, &n);
+    else if (a[A_JSON])
+    {
+        gj *r = gj_obj();
+        gj_set_str(r, "schema", "gpuinfo-edid");
+        gj_set_int(r, "schema_version", 1);
+        gj_set_str(r, "tool_version", GI_VERSION);
+        gj_set_int(r, "bytes", (long long)len);
+        edid_facts(d, len, serial, edid_json, gj_set_arr(r, "facts"));
+        text = gj_to_string(r, 2, &tl);
+        gj_free(r);
+    }
+    else
+        text = edid_text(d, len, serial);
+    if (!text)
+        rc = RETURN_FAIL;
+    else if (emit(text, strlen(text), (const char *)a[A_REPORT], a[A_QUIET] != 0))
+        rc = n ? RETURN_WARN : RETURN_OK;
+end:
+    free(text);
+    free(e);
+    free(d);
     return rc;
 }
 
@@ -343,6 +415,8 @@ int main(int argc, char **argv)
             fprintf(stderr, "GPUInfo: INTERVAL, DURATION, CSV, LATENCY, ADAPTER and SESSION go with MONITOR\n");
             rc = RETURN_ERROR;
         }
+        else if (a[A_EDID])
+            rc = run_edid(a);
         else if (a[A_SENSORS])
             rc = run_sensors(a);
         else if (a[A_START])
