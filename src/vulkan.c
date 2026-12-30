@@ -793,8 +793,10 @@ static void stages(gj *r, gj *vk, gj *w)
     {
         s = stage(out, "enumeration", "Devices a program gets", "not tested", NULL);
         gj_set_str(s, "reason", "no VulkanProbe output given (VULKANLOG=<file>)");
+        gj_set_str(s, "shows", "which devices VulkanProbe would see without a window");
         s = stage(out, "execution", "Work done by the card", "not tested", NULL);
         gj_set_str(s, "reason", "no VulkanProbe output given (VULKANLOG=<file>)");
+        gj_set_str(s, "shows", "whether vkCmdFillBuffer writes the expected values, without running a shader");
     }
     else
     {

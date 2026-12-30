@@ -122,6 +122,8 @@ static void test_nothing_given(void)
     IS("driver_answer", "unknown");
     IS("enumeration", "not tested");
     IS("execution", "not tested");
+    CHECK(strstr(stage(r, "enumeration", "shows"), "without a window"), "passive enumeration explained");
+    CHECK(strstr(stage(r, "execution", "shows"), "vkCmdFillBuffer"), "passive buffer check explained");
     IS("presentation", "not tested");
     CHECK(!strcmp(app(r, "status"), "unknown"), "no program known");
     CHECK(!strcmp(gj_sval(gj_path(r, "vulkan.screen_gpu.pci")), "01:00.0"), "card of the screen");

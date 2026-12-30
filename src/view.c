@@ -894,7 +894,9 @@ static void sec_vulkan(const gj *r, struct out *o)
             why ? ": " : "", why ? why : "");
         if (gj_get_s(x, "scope"))
             row(o, 2, 0, "holds for", NULL, "%s", gj_get_s(x, "scope"));
-        row(o, 2, 0, "shows", NULL, "%s", nz(gj_get_s(x, "shows"), "?"));
+        /* Older passive reports omit the explanation for untested probe steps. */
+        if (gj_get_s(x, "shows"))
+            row(o, 2, 0, "shows", NULL, "%s", gj_get_s(x, "shows"));
     }
 
     row(o, 0, 0, "Which GPU", NULL, NULL);
