@@ -9,8 +9,8 @@
 #define GI_NAME            "GPUInfo"
 #define GI_VERSION         "0.5.0"
 #define GI_VERSION_MAJOR   0
-#define GI_VERSION_MINOR   4
-#define GI_DATE            "22.12.2026"
+#define GI_VERSION_MINOR   5
+#define GI_DATE            "30.12.2026"
 #define GI_SCHEMA          "gpuinfo-report"
 #define GI_SCHEMA_VERSION  1
 
@@ -39,6 +39,7 @@ struct gi_options
 {
     struct gi_incident incident;
     const char *entry;          /* "shell" or "workbench" */
+    const char *vulkan_log;     /* a file with a Vulkan test's or a program's output, or NULL */
     int with_relations_dump;    /* list every relation of the objects seen */
 };
 
@@ -82,6 +83,7 @@ enum
     GI_SEC_SENSORS,
     GI_SEC_VIRGL,
     GI_SEC_PROBE,
+    GI_SEC_VULKAN,
     GI_SEC_COMPONENTS,
     GI_SEC_ENVIRONMENT,
     GI_SEC_COLLECTION,

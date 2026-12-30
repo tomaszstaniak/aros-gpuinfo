@@ -515,6 +515,24 @@ static void compare_components(struct cmp *c, const gj *g, const gj *b)
             change(c, "libraries", nz(gj_get_s(x, "path"), "?"), "file", "(absent)", "present", NULL);
 }
 
+/* The steps of the Vulkan section, the firmware and the program's GPU */
+static void compare_vulkan(struct cmp *c, const gj *g, const gj *b)
+{
+    const gj *vg = gj_get(g, "vulkan"), *vb = gj_get(b, "vulkan"), *x, *y;
+    if (!vg && !vb)
+        return;
+    if (!vg || !vb)
+    {
+        note(c, "The %s report has no Vulkan section (made by an older GPUInfo): Vulkan is not compared.", vg ? "bad" : "good");
+        return;
+    }
+    for (x = gj_get(vg, "stages") ? gj_get(vg, "stages")->first : NULL; x; x = x->next)
+        if ((y = find_by(gj_get(vb, "stages"), "stage", gj_get_s(x, "stage"))))
+            field(c, "vulkan", gj_get_s(x, "label"), x, y, "status", "status");
+    field(c, "vulkan", "GM204 firmware", gj_get(vg, "firmware"), gj_get(vb, "firmware"), "status", "files");
+    field(c, "vulkan", "program", gj_get(vg, "application_gpu"), gj_get(vb, "application_gpu"), "device", "device");
+}
+
 static void compare_environment(struct cmp *c, const gj *g, const gj *b)
 {
     const gj *eg = gj_get(g, "environment"), *eb = gj_get(b, "environment"), *x;
@@ -703,6 +721,7 @@ gj *gi_compare(const gj *good, const gj *bad)
     compare_screens(&c, good, bad);
     compare_renderer(&c, good, bad);
     compare_components(&c, good, bad);
+    compare_vulkan(&c, good, bad);
     compare_environment(&c, good, bad);
     compare_sensors(&c, good, bad);
     compare_warnings(&c, good, bad);

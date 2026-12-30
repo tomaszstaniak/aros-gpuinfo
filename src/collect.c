@@ -151,7 +151,7 @@ static const char *const envNames[] =
     "SYS/GL", "SYS/GL.default", "SYS/Gallium.default", "SYS/Gallium.vulkan",
     "MESA3DGL_NOSCANOUT", "MESA3DGL_SCANOUT_BUFFERS",
     "GALLIUM_DRIVER", "LIBGL_ALWAYS_SOFTWARE", "MESA_GL_VERSION_OVERRIDE",
-    "VK_DRIVER", "VK_PRESENT", "VK_DEBUG",
+    "VK_DRIVER", "VK_PRESENT", "VK_DEBUG", "NOUVEAU_LOGFILE",
     "VirGL-Status", "VirGL-Released", "VirGL-Timeout",
     NULL
 };
@@ -254,6 +254,7 @@ static const struct step steps[] =
     { "hardware",    gi_collect_hw },
     { "screens",     gi_collect_screens },
     { "components",  gi_collect_components },
+    { "vulkan",      gi_collect_vulkan },
     { NULL, NULL }
 };
 

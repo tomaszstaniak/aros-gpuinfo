@@ -6,6 +6,7 @@
  * looks inconsistent and leaves the numbers as the provider gave them.
  */
 #include "gpuinfo.h"
+#include "vulkan.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -876,6 +877,7 @@ void gi_analyse(gj *r)
     check_screens(r, w);
     check_environment(r, w);
     gi_check_consistency(r, w);
+    gi_vulkan_analyse(r, w);
     summary(r, s);
     /* errors first, then warnings, then notes; order kept within each */
     {

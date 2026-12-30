@@ -103,6 +103,9 @@ Using it from a Shell
                                      only that program gets the setting
   GPUInfo COMPARE=good.json WITH=bad.json
                                      what changed between two reports
+  GPUInfo VULKANLOG=RAM:probe.txt    a report that also reads the saved
+                                     output of a Vulkan test or a program
+                                     (see Vulkan)
   GPUInfo MONITOR CSV=RAM:gpu.csv    readings over time (see Monitoring)
   GPUInfo GUI                        the window
 
@@ -254,6 +257,36 @@ A picture on a hardware plane cannot be read from the window. The window
 checks then say "inconclusive", not "fail": look at the screen, or compare
 with scan-out off. On systems whose OpenGL has no scan-out switches
 (ABIv11 distributions with Mesa 20) only the current settings are tested.
+
+
+Vulkan
+------
+The Vulkan section shows what is known without starting anything: GPUInfo
+reads files and the NVIDIA driver's log, and opens no Vulkan driver. Each
+step has its own line, because none of them proves the next:
+
+  Driver file     nvk.nvdd, the Vulkan driver for NVIDIA cards, is on disk
+  NVK's answer    what the driver wrote into its log about the card
+  Devices         what a test program was offered
+  Work            a buffer the card filled and the processor checked; no
+                  shader runs in that test
+  Pictures        frames shown in a window and read back
+
+The last three need the output of a test. AROS mainline has VulkanProbe in
+SYS:Developer/Debug/Hardware when the developer files are installed:
+
+  SYS:Developer/Debug/Hardware/VulkanProbe >RAM:probe.txt
+  GPUInfo VULKANLOG=RAM:probe.txt REPORT=RAM:gpu.txt
+
+The output of vkwsi, another AROS test, fills in "Pictures". Text from a
+program works too: a renderer name such as "ANGLE (NVIDIA, Vulkan ..."
+tells which GPU the program uses, and GPUInfo compares it with the card of
+the screen. Several texts can be joined into one file. A text only shows
+what happened where it was made, so its results are marked "reported".
+
+For a GeForce GTX 980 and other GM204 cards the section also lists the 15
+firmware files the driver needs in DEVS:Firmware/nvidia/gm204 and compares
+them with the released ones. GPUInfo does not contain or install them.
 
 
 Checks

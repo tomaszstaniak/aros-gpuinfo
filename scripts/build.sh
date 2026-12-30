@@ -12,7 +12,7 @@ repo=$gpuinfo_repo
 target=${1:?target: x86_64-abiv1, x86_64-abiv11 or host-tests}
 case "$repo" in *" "*) echo "The repository path must not contain spaces" >&2; exit 1 ;; esac
 
-portable="json.c analysis.c view.c textreport.c compare.c hwinfo.c pciconf.c specdb.c consistency.c overview.c sensorset.c monitor.c edid.c"
+portable="json.c analysis.c view.c textreport.c compare.c hwinfo.c pciconf.c specdb.c consistency.c overview.c sensorset.c monitor.c edid.c vulkan.c"
 
 if [ "$target" = host-tests ]; then
   out=$repo/build/host
@@ -28,6 +28,10 @@ if [ "$target" = host-tests ]; then
   (cd "$repo/src" && $cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
      -I. edid.c ../tests/host/test_edid.c -o "$out/test_edid" -lm)
   "$out/test_edid" || exit 1
+  # shellcheck disable=SC2086
+  (cd "$repo/src" && $cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+     -I. $portable ../tests/host/test_vulkan.c -o "$out/test_vulkan" -lm)
+  "$out/test_vulkan" || exit 1
   python3 "$repo/scripts/specdb.py" check "$repo/packaging/Data/gpu-specs.txt" || exit 1
   "$repo/tests/packaging/test-package.sh"
   exit $?
@@ -64,7 +68,7 @@ rm -rf "$out"
 mkdir -p "$out"
 flags="-std=gnu99 -O2 -Wall -Wextra -Werror -Werror=implicit-function-declaration -Wno-unused-parameter"
 pmap="-ffile-prefix-map=$repo=gpuinfo -ffile-prefix-map=$sdk=sdk"
-app="main.c collect.c collect_hw.c collect_pcie.c collect_modes.c collect_screens.c collect_components.c fileio.c probe_run.c launch.c gui.c mon_delay.c mon_sources.c mon_engine.c mon_file.c mon_shell.c mon_gui.c helpobj.c $portable"
+app="main.c collect.c collect_hw.c collect_pcie.c collect_modes.c collect_screens.c collect_components.c collect_vulkan.c fileio.c probe_run.c launch.c gui.c mon_delay.c mon_sources.c mon_engine.c mon_file.c mon_shell.c mon_gui.c helpobj.c $portable"
 
 # shellcheck disable=SC2086
 (cd "$repo/src" && "$cc" --sysroot="$sdk" $flags $pmap $defs $inc -I. $app \

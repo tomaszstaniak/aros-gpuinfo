@@ -14,7 +14,7 @@
 static const char *const titles[GI_SEC_COUNT] =
 {
     "Graphics card", "Diagnostics", "Incident", "System", "PCI and bus", "Drivers", "Displays",
-    "Sensors", "VirGL", "Render test", "Libraries", "Environment", "Collection"
+    "Sensors", "VirGL", "Render test", "Vulkan", "Libraries", "Environment", "Collection"
 };
 
 const char *gi_section_title(int section)
@@ -869,6 +869,113 @@ static void sec_probe(const gj *r, struct out *o)
     }
 }
 
+static int is_present(const gj *file)
+{
+    const char *s = gj_get_s(file, "status");
+    return s && !strcmp(s, "present");
+}
+
+static void sec_vulkan(const gj *r, struct out *o)
+{
+    const gj *v = gj_get(r, "vulkan"), *x, *y, *l, *g;
+    long long n = 0, m = 0;
+    if (!v)
+        return;
+    l = gj_get(v, "stages");
+    row(o, 0, 0, "What is shown, step by step", NULL, "nothing was started for this section");
+    for (x = l ? l->first : NULL; x; x = x->next)
+    {
+        const char *st = nz(gj_get_s(x, "status"), "?"), *why = gj_get_s(x, "detail");
+        int bad = strstr(st, "fail") || !strcmp(st, "rejected") || !strcmp(st, "wrong interface") ||
+                  !strcmp(st, "could not be opened") || !strcmp(st, "incomplete") || !strcmp(st, "contradictory");
+        if (!why || (bad && gj_get_s(x, "reason")))
+            why = gj_get_s(x, "reason");
+        row(o, 1, bad ? 2 : 0, nz(gj_get_s(x, "label"), "?"), nz(gj_get_s(x, "source"), "no evidence"), "%s%s%s", st,
+            why ? ": " : "", why ? why : "");
+        if (gj_get_s(x, "scope"))
+            row(o, 2, 0, "holds for", NULL, "%s", gj_get_s(x, "scope"));
+        row(o, 2, 0, "shows", NULL, "%s", nz(gj_get_s(x, "shows"), "?"));
+    }
+
+    row(o, 0, 0, "Which GPU", NULL, NULL);
+    g = gj_get(v, "screen_gpu");
+    if (gj_get_s(g, "pci"))
+        row(o, 1, 0, "Default screen", gj_get_s(g, "source"), "%s, %s", gj_get_s(g, "pci"), nz(gj_get_s(g, "driver"), "?"));
+    else
+        row(o, 1, 0, "Default screen", NULL, "%s%s%s", nz(gj_get_s(g, "driver"), ""), gj_get_s(g, "driver") ? ": " : "",
+            nz(gj_get_s(g, "reason"), "unknown"));
+    g = gj_get(v, "application_gpu");
+    if (gj_get_s(g, "device"))
+    {
+        row(o, 1, 0, "Program", gj_get_s(g, "source"), "%s (%s)", gj_get_s(g, "device"), nz(gj_get_s(g, "api"), "?"));
+        row(o, 1, 0, "Program and screen", NULL, "%s", nz(gj_get_s(g, "compared_with_screen"), "unknown"));
+    }
+    else
+        row(o, 1, 0, "Program", NULL, "unknown: %s", nz(gj_get_s(g, "reason"), "no evidence"));
+
+    l = gj_get(v, "cards");
+    for (x = l ? l->first : NULL; x; x = x->next)
+    {
+        row(o, 0, 0, "NVIDIA card", NULL, "%s", nz(gj_get_s(x, "pci"), "?"));
+        row(o, 1, 0, "PCI IDs", gj_get_s(x, "ids_source"), "%s", nz(gj_get_s(x, "ids"), "?"));
+        y = gj_get(x, "chip_sources");
+        for (y = y ? y->first : NULL; y; y = y->next)
+            row(o, 1, 0, "Chip", gj_get_s(y, "source"), "%s", nz(gj_get_s(y, "chip"), "?"));
+        if (!gj_get_s(x, "chip"))
+            row(o, 1, 0, "Chip", NULL, "not known to any source");
+    }
+
+    row(o, 0, 0, "Driver files", "file system; a file on disk is not a working driver", NULL);
+    l = gj_get(v, "driver_files");
+    for (x = l ? l->first : NULL; x; x = x->next)
+        row(o, 1, 0, nz(gj_get_s(x, "name"), "?"), gj_get_s(x, "role"), "%s%s%s%s%s", nz(gj_get_s(x, "status"), "?"),
+            gj_get_s(x, "version") ? ", " : "", nz(gj_get_s(x, "version"), ""),
+            gj_is_true(gj_get(x, "in_memory")) ? ", in memory" : is_present(x) ? ", not in memory" : "",
+            gj_get_s(x, "reason") ? gj_get_s(x, "reason") : "");
+
+    g = gj_get(v, "firmware");
+    if (g)
+    {
+        row(o, 0, 0, "Firmware of a GM204", gj_get_s(g, "directory"), "%s", nz(gj_get_s(g, "status"), "?"));
+        if (gj_get_s(g, "needed"))
+            row(o, 1, 0, "Needed here", NULL, "%s", gj_get_s(g, "needed"));
+        l = gj_get(g, "files");
+        for (x = l ? l->first : NULL; x; x = x->next, m++)
+            if (!strcmp(nz(gj_get_s(x, "status"), "?"), "as released"))
+                n++;
+            else
+                row(o, 1, 0, nz(gj_get_s(x, "name"), "?"), NULL, "%s", nz(gj_get_s(x, "status"), "?"));
+        if (m)
+            row(o, 1, 0, "Checksums", nz(gj_get_s(g, "compared_with"), ""), "%lld of %lld files as released", n, m);
+    }
+    g = gj_get(v, "driver_log");
+    row(o, 0, 0, "Log of nvgfx.hidd", gj_get_s(g, "date"), "%s%s%s", nz(gj_get_s(g, "path"), "none"),
+        gj_get_s(g, "reason") ? ": " : "", nz(gj_get_s(g, "reason"), ""));
+    if (gj_get_s(g, "written"))
+        row(o, 1, 0, "Written", NULL, "%s", gj_get_s(g, "written"));
+    if (gj_get_s(g, "chip"))
+        row(o, 1, 0, "Chip named", NULL, "%s (%s)", gj_get_s(g, "chip"), nz(gj_get_s(g, "chip_register"), "?"));
+    if (gj_get_s(g, "nvk"))
+        row(o, 1, 0, "NVK", NULL, "%s", gj_get_s(g, "nvk"));
+    l = gj_get(g, "firmware_unavailable");
+    for (x = l ? l->first : NULL; x; x = x->next)
+        row(o, 1, 0, "No firmware for", !strcmp(nz(x->s, ""), "pmu") ? "normal: there is none for this chip family" : NULL,
+            "%s", nz(x->s, "?"));
+    if ((g = gj_get(v, "imported")))
+    {
+        long long k = 0;
+        gj_get_i(g, "lines_known", &k);
+        row(o, 0, 0, "Text given", gj_get_s(g, "date"), "%s, %lld known line%s", nz(gj_get_s(g, "file"), "?"), k, k == 1 ? "" : "s");
+        row(o, 1, 0, "Origin", NULL, "%s", nz(gj_get_s(g, "origin"), "?"));
+        l = gj_get(g, "firmware_not_opened");
+        for (x = l ? l->first : NULL; x; x = x->next)
+            row(o, 1, 1, "Not opened by the driver", NULL, "%s", nz(x->s, "?"));
+        l = gj_get(g, "renderers");
+        for (x = l ? l->first : NULL; x; x = x->next)
+            row(o, 1, 0, "Renderer named", NULL, "%s", nz(gj_get_s(x, "text"), "?"));
+    }
+}
+
 static void sec_components(const gj *r, struct out *o)
 {
     const gj *c = gj_get(r, "components"), *l = gj_get(c, "loaded"), *f = gj_get(c, "files"), *x;
@@ -937,6 +1044,7 @@ int gi_section_present(const gj *r, int section)
     case GI_SEC_SENSORS: return gj_get(r, "sensors") != NULL;
     case GI_SEC_VIRGL: return gj_get(r, "virgl") != NULL;
     case GI_SEC_PROBE: return 1;
+    case GI_SEC_VULKAN: return gj_get(r, "vulkan") != NULL;
     case GI_SEC_COMPONENTS: return gj_get(r, "components") != NULL;
     case GI_SEC_ENVIRONMENT: return gj_get(r, "environment") != NULL;
     case GI_SEC_COLLECTION: return gj_get(r, "collection") != NULL;
@@ -961,6 +1069,7 @@ void gi_view_section(const gj *r, int section, gi_row_fn fn, void *ud)
     case GI_SEC_SENSORS: sec_sensors(r, &o); break;
     case GI_SEC_VIRGL: sec_virgl(r, &o); break;
     case GI_SEC_PROBE: sec_probe(r, &o); break;
+    case GI_SEC_VULKAN: sec_vulkan(r, &o); break;
     case GI_SEC_COMPONENTS: sec_components(r, &o); break;
     case GI_SEC_ENVIRONMENT: sec_environment(r, &o); break;
     case GI_SEC_COLLECTION: sec_collection(r, &o); break;

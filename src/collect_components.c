@@ -14,6 +14,13 @@
 
 extern struct ExecBase *SysBase;
 
+/* The 3D and Vulkan parts nvgfx.hidd (.nvdd) and amdgpu.hidd (.amdd) load */
+static int gi_driver_part(const char *n)
+{
+    size_t len = strlen(n);
+    return len > 5 && (!strcasecmp(n + len - 5, ".nvdd") || !strcasecmp(n + len - 5, ".amdd"));
+}
+
 /* Names of resident modules worth listing */
 static int relevant_name(const char *n)
 {
@@ -22,7 +29,7 @@ static int relevant_name(const char *n)
         "graphics.library", "cybergraphics.library", "layers.library", "intuition.library",
         "oop.library", "gl.library", "egl.library", "glu.library", "vulkan.library",
         "gallium.library", "hiddclass.hidd", "pci.hidd", "telemetry.hidd", "gfx.hidd",
-        NULL
+        "compute.hidd", NULL
     };
     size_t len = strlen(n);
     int i;
@@ -30,6 +37,8 @@ static int relevant_name(const char *n)
         if (!strcasecmp(n, exact[i]))
             return 1;
     if (!strncasecmp(n, "mesa3dgl", 8) || !strncasecmp(n, "gallium", 7))
+        return 1;
+    if (gi_driver_part(n))
         return 1;
     /* every HIDD module with a graphics role: name ends in gfx.hidd, or
        known GPU drivers */
@@ -90,7 +99,7 @@ static void collect_loaded(gj *comp)
 }
 
 /* "$VER: name ver.rev (date)" from a file, reading at most max bytes */
-static int file_version(const char *path, char *out, size_t outlen, long max)
+int gi_file_version(const char *path, char *out, size_t outlen, long max)
 {
     BPTR fh = Open((CONST_STRPTR)path, MODE_OLDFILE);
     char *buf;
@@ -174,7 +183,7 @@ static void add_file(gj *list, const char *dir, const char *name, struct FileInf
     gj_set_str(e, "path", path);
     gj_set_int(e, "size", (long long)fib->fib_Size);
     gj_set(e, "date", gi_datestamp_str(&fib->fib_Date));
-    if (file_version(path, ver, sizeof(ver), 48L * 1024 * 1024))
+    if (gi_file_version(path, ver, sizeof(ver), 48L * 1024 * 1024))
         gj_set(e, "version", gi_safe_str(ver, sizeof(ver)));
     else
         gj_set(e, "version", gj_null());
@@ -196,6 +205,8 @@ static int relevant_file(const char *dir, const char *name)
                 return 1;
         return !strncasecmp(name, "mesa3dgl", 8) || !strncasecmp(name, "gallium", 7);
     }
+    if (!strcmp(dir, "DEVS:Drivers/") && gi_driver_part(name))
+        return 1;
     if (!strcmp(dir, "DEVS:Drivers/"))
         return len > 5 && !strcasecmp(name + len - 5, ".hidd") && relevant_name(name);
     return 1;   /* DEVS:Monitors/: every monitor driver */
@@ -211,7 +222,7 @@ static void scan_dir(gj *list, const char *dir, int *count)
     {
         if (Examine(lock, fib))
         {
-            while (ExNext(lock, fib) && *count < 64)
+            while (ExNext(lock, fib) && *count < 96)
             {
                 const char *name = (const char *)fib->fib_FileName;
                 size_t len = strlen(name);

@@ -41,6 +41,7 @@ A measured value is an object:
 | `screens` | public screens: size, `depth`, `mode_id`, `mode_name`, `monitor`, `pixel_format`, `bytes_per_pixel`, `bytes_per_row`, `bitmap_width`, `bitmap_height`, `timing`, `driver`, `driver_name`, `display` |
 | `monitors` | Intuition's monitor objects: `name`, `driver_name`, `manufacturer`, `memory_size` |
 | `sensors` | `status` (`ok`, `unavailable`, or `no answer` with `reason` and without `objects` when the drivers did not answer within 10 seconds), `generation` (how many times the window read the sensors again; absent in a fresh report), `read_at` (local time of the reading; the window can read the sensors again later than `capture.time`), `read_duration_ms` (only for such a later reading), `association_method`, `objects`: `id`, `name`, `hardware_name`, `class`, `monitors` (what the provider says it measures), `association` (`relation` or `none`), `exposed_by`, `entries` |
+| `vulkan` | see [Vulkan](#vulkan) |
 | `components` | `loaded` (libraries and HIDD modules in memory with their version), `files` (graphics files on disk with size, date and `$VER`) |
 | `probe` | the render test in the current settings, when it ran: `status` (`pass`, `fail`, `no_context`, `incomplete`), `mode` (`system`), `env_system`, `env_set_for_test`, `env_seen_by_mesa` (the scan-out variables in ENV:, set for the test, and as `GetVar()` returns them in the test process), `scope`, GL strings and limits of the test's own context, `scanout` and `scanout_at_end` (`query`, `gallium_library`, `active`, `buffers`, `on_plane`, `swaps`, `no_wait`, from gallium.library 26.1 or later), `tests` (`name`, `stage`, `result` `pass`, `fail`, `skip` or `inconclusive`, `detail`, `expected`, `actual`, `at`; `resize-cycles` has `steps`, `frame-time` has `frame_ms_avg`, `frame_ms_min`, `frame_ms_max`, `frame_ms_p95` and `ms_per_frame`), `journal`, `virgl_status_after` |
 | `probe_modes` | the render test in other modes, each shaped like `probe` with `mode` `scanout3`, `scanout2` or `off`; one entry per mode |
@@ -101,6 +102,46 @@ it is not compared with the mode. `flags` 0 is shown as "no flags set":
 some drivers never set them. `modes` lists
 the distinct timings the driver offers with the same fields and
 `pixel_formats`.
+
+## Vulkan
+
+Read from files; no Vulkan library or driver is opened. Collected:
+
+- `driver_files`: `name`, `path`, `role`, `status` (`present`, `absent`,
+  `empty`, `unknown`), `size`, `date`, `version`, `in_memory`,
+  `memory_version`.
+- `firmware`: the 15 files of a GM204: `directory`, `files` (`name`,
+  `status` `as released`, `different`, `absent`, `empty`, `cannot be
+  read` or `unknown`, `sha256`), `missing`, `different`, `unreadable`,
+  `status`, `compared_with`. `needed` starts with `yes`, `no` or
+  `unknown` and follows `cards`.
+- `driver_log`: the log of nvgfx.hidd: `path`, `date`, `this_start`,
+  `written`, and what its known lines say: `nvk` (`accepted`, `rejected`,
+  `could not be opened`, `wrong interface`), `nvk_error`, `chip`,
+  `chip_register`, `card_refused`, `firmware_unavailable` (units; `pmu` is
+  normal for this chip family). `this_start` is true only for a log the
+  driver put into `T:` in RAM; a log on disk may be of another start.
+- `imported`: the text given with `VULKANLOG`: `file`, `origin`, `probe`
+  (the last VulkanProbe run), `window_test` (vkwsi), `renderers` (ANGLE
+  names, at most 8; `more_renderers`), and the members of `driver_log`.
+
+Computed again on every analysis:
+
+- `cards`: NVIDIA cards with `ids`, `chip` and `chip_sources`.
+- `screen_gpu`: the card of the default public screen.
+- `application_gpu`: `status` `unknown`, `reported` or `ambiguous`,
+  `device`, `api`, `pci`, `compared_with_screen`. A card is matched by
+  vendor and device ID together.
+- `stages`: `driver_file`, `driver_answer`, `enumeration`, `execution`,
+  `presentation`, each with `status`, `source`, `shows` and, where it
+  applies, `reason`, `detail` and `scope`. `logged:` and `reported:` in a
+  status mark a log of an unknown start and a given text. `incomplete` and
+  `contradictory` are used when lines are missing or disagree.
+
+Warning codes: `VULKAN_DRIVER_MISSING`, `FIRMWARE_INCOMPLETE`,
+`FIRMWARE_DIFFERS`, `FIRMWARE_NOT_LOADED`, `NVK_REJECTED_CARD`,
+`NVGFX_REFUSED_CARD`, `CHIP_SOURCES_DIFFER`, `VULKAN_APP_SOFTWARE`,
+`VULKAN_APP_OTHER_GPU`, `VULKAN_EVIDENCE_OTHER_CARD`.
 
 ## Reference data
 

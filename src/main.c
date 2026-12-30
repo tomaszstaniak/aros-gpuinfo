@@ -25,6 +25,8 @@
  *   GPUInfo EDID=monitor.bin [WITH=other.bin] [SERIAL]
  *                                    what a monitor's EDID says, or how two
  *                                    of them differ
+ *   GPUInfo VULKANLOG=probe.txt      a report that also reads what VulkanProbe,
+ *                                    vkwsi or a program printed into that file
  *
  * Return codes: 0 done, 5 COMPARE found differences, 10 a file could not
  * be read or written, 20 the report could not be made at all.
@@ -54,14 +56,14 @@ enum
     A_JSON, A_REPORT, A_APP, A_APPVERSION, A_SYMPTOM, A_STEPS, A_WINDOW, A_FULLSCREEN,
     A_PROBE, A_PROBETIMEOUT, A_SCANOUT, A_ALLMODES, A_START, A_ARGS, A_COMPARE, A_WITH, A_OPEN, A_GUI, A_QUIET,
     A_ENTRY, A_DONEFILE, A_CARD, A_SENSORS,
-    A_MONITOR, A_INTERVAL, A_DURATION, A_CSV, A_LATENCY, A_ADAPTER, A_SESSION, A_MONWORKER, A_EDID, A_SERIAL, A_COUNT
+    A_MONITOR, A_INTERVAL, A_DURATION, A_CSV, A_LATENCY, A_ADAPTER, A_SESSION, A_MONWORKER, A_EDID, A_SERIAL, A_VULKANLOG, A_COUNT
 };
 
 static const char template_[] =
     "JSON/S,REPORT/K,APP=APPLICATION/K,APPVERSION/K,SYMPTOM/K,STEPS/K,WINDOW/S,FULLSCREEN/S,"
     "PROBE/S,PROBETIMEOUT/K/N,SCANOUT/K,ALLMODES/S,START/K,ARGS/K,COMPARE/K,WITH/K,OPEN/K,GUI/S,QUIET/S,ENTRY/K,"
     "DONEFILE/K,CARD/S,SENSORS/S,"
-    "MONITOR/S,INTERVAL/K/N,DURATION/K/N,CSV/K,LATENCY/S,ADAPTER/K,SESSION/K,MONWORKER/K,EDID/K,SERIAL/S";
+    "MONITOR/S,INTERVAL/K/N,DURATION/K/N,CSV/K,LATENCY/S,ADAPTER/K,SESSION/K,MONWORKER/K,EDID/K,SERIAL/S,VULKANLOG/K";
 
 static void fill_incident(struct gi_incident *inc, IPTR *a)
 {
@@ -276,6 +278,15 @@ static int run_shell(IPTR *a, int mode)
     fill_incident(&opts.incident, a);
     /* the window collects through this program and says where it came from */
     opts.entry = (a[A_ENTRY] && !strcmp((const char *)a[A_ENTRY], "workbench")) ? "workbench" : "shell";
+    if ((opts.vulkan_log = (const char *)a[A_VULKANLOG]))
+    {
+        char e2[240];
+        if (gi_exists(opts.vulkan_log, e2, sizeof(e2)) != 1)
+        {
+            fprintf(stderr, "GPUInfo: %s cannot be read\n", opts.vulkan_log);
+            return RETURN_ERROR;
+        }
+    }
     if (!(r = gi_collect(&opts, NULL, NULL)))
     {
         fprintf(stderr, "GPUInfo: out of memory\n");

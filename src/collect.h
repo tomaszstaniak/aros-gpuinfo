@@ -65,5 +65,8 @@ const char *gi_entry_kind(const char *id);      /* "reading" or "threshold" */
 int gi_gfx_bases(void);
 void gi_collect_screens(struct gi_coll *c);
 void gi_collect_components(struct gi_coll *c);
+int gi_file_version(const char *path, char *out, size_t outlen, long max);
+gj *gi_datestamp_str(const struct DateStamp *ds);
+void gi_collect_vulkan(struct gi_coll *c);
 
 #endif
