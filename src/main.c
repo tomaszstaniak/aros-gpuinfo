@@ -46,7 +46,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-const char version_tag[] = "$VER: GPUInfo 0.5 (24.12.2026)";
+const char version_tag[] = "$VER: GPUInfo 0.5 (30.12.2026)";
 
 struct Library *OOPBase;
 struct Library *CyberGfxBase;
