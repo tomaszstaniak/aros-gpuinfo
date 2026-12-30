@@ -119,8 +119,8 @@ Read from files; no Vulkan library or driver is opened. Collected:
   `written`, and what its known lines say: `nvk` (`accepted`, `rejected`,
   `could not be opened`, `wrong interface`), `nvk_error`, `chip`,
   `chip_register`, `card_refused`, `firmware_unavailable` (units; `pmu` is
-  normal for this chip family). `this_start` is true only for a log the
-  driver put into `T:` in RAM; a log on disk may be of another start.
+  normal for this chip family). `this_start` is true only for a log in `T:`
+  in RAM while nvgfx.hidd has a card; any other may be of another start.
 - `imported`: the text given with `VULKANLOG`: `file`, `origin`, `probe`
   (the last VulkanProbe run), `window_test` (vkwsi), `renderers` (ANGLE
   names, at most 8; `more_renderers`), and the members of `driver_log`.
@@ -138,7 +138,8 @@ Computed again on every analysis:
   status mark a log of an unknown start and a given text. `incomplete` and
   `contradictory` are used when lines are missing or disagree.
 
-Warning codes: `VULKAN_DRIVER_MISSING`, `FIRMWARE_INCOMPLETE`,
+Warning codes: `VULKAN_DRIVER_NOT_FOUND`,
+`VULKAN_DRIVER_ELSEWHERE`, `FIRMWARE_INCOMPLETE`,
 `FIRMWARE_DIFFERS`, `FIRMWARE_NOT_LOADED`, `NVK_REJECTED_CARD`,
 `NVGFX_REFUSED_CARD`, `CHIP_SOURCES_DIFFER`, `VULKAN_APP_SOFTWARE`,
 `VULKAN_APP_OTHER_GPU`, `VULKAN_EVIDENCE_OTHER_CARD`.

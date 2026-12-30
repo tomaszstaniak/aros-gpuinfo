@@ -770,7 +770,9 @@ static void stages(gj *r, gj *vk, gj *w)
 
     /* 1. files */
     s = stage(out, "driver_file", "NVIDIA Vulkan driver file", nz(gj_get_s(nvk, "status"), "unknown"), "file system");
-    gj_set_str(s, "shows", "whether nvk.nvdd is on disk; not that it works with a card");
+    gj_set_str(s, "shows", "whether DEVS:Drivers/nvk.nvdd exists; not that it works with a card");
+    if (gj_is_true(gj_get(nvk, "in_memory")))
+        gj_set_str(s, "detail", "nvk.nvdd is in memory");
 
     /* 2. the driver's own answer for the card. A log that outlives a start
        is "logged": it may be of another start, or writing it failed. */
@@ -894,13 +896,20 @@ static void check(const gj *r, gj *vk, gj *w)
     const char *when = gj_is_true(gj_get(log, "this_start")) ? "" : " The log may be of another start.";
     long long bad = 0;
 
-    /* a card nvgfx.hidd drives, without its Vulkan part */
+    /* Only one place was looked at. The system also searches the other
+       drawers of LIBS:, so nothing is concluded about Vulkan itself. */
     for (c = gj_get(vk, "cards") ? gj_get(vk, "cards")->first : NULL; c; c = c->next)
         if (is(c, "driver", "NVGfx") && is(nvk, "status", "absent"))
         {
-            gi_warning(w, "VULKAN_DRIVER_MISSING", "warning", "nvk.nvdd", NULL,
-                       "nvgfx.hidd drives %s but nvk.nvdd is not on this system, so no program gets Vulkan from the card. "
-                       "OpenGL uses another file and is not affected.", nz(gj_get_s(c, "pci"), "?"));
+            if (gj_is_true(gj_get(nvk, "in_memory")))
+                gi_warning(w, "VULKAN_DRIVER_ELSEWHERE", "info", "nvk.nvdd", NULL,
+                           "nvk.nvdd is in memory although DEVS:Drivers/nvk.nvdd does not exist: it was loaded from another "
+                           "place, or the file was removed since. Whether it works is not shown by this.");
+            else
+                gi_warning(w, "VULKAN_DRIVER_NOT_FOUND", "warning", "nvk.nvdd", NULL,
+                           "nvgfx.hidd drives %s, but DEVS:Drivers/nvk.nvdd, the usual place of its Vulkan driver, does not "
+                           "exist. Other drawers of LIBS: were not searched. Programs get Vulkan from this card only if the "
+                           "system finds the file there.", nz(gj_get_s(c, "pci"), "?"));
             break;
         }
     if (gm204 && gj_get_i(fw, "missing", &bad) && bad)
@@ -911,7 +920,7 @@ static void check(const gj *r, gj *vk, gj *w)
         gi_warning(w, "FIRMWARE_DIFFERS", "info", gj_get_s(gm204, "pci"), NULL,
                    "%lld firmware files of the GM204 are not those of %s. They may be of another release or damaged; "
                    "the driver does not check them.", bad, GI_GM204_RELEASE);
-    if (!log || is(log, "written", "in an earlier start"))
+    if (!log || is(log, "written", "in an earlier start") || !gj_get(vk, "cards")->count)
         return;
     if (is(log, "nvk", "rejected"))
         gi_warning(w, "NVK_REJECTED_CARD", "warning", "nvk.nvdd", NULL,

@@ -126,17 +126,33 @@ static void test_nothing_given(void)
     CHECK(!strcmp(app(r, "status"), "unknown"), "no program known");
     CHECK(!strcmp(gj_sval(gj_path(r, "vulkan.screen_gpu.pci")), "01:00.0"), "card of the screen");
     CHECK(!strcmp(gj_get_s(gj_at(gj_path(r, "vulkan.cards"), 0), "chip"), "GM204"), "chip from the driver");
-    CHECK(!warned(r, "VULKAN_DRIVER_MISSING"), "file is there");
+    CHECK(!warned(r, "VULKAN_DRIVER_NOT_FOUND") && !warned(r, "VULKAN_DRIVER_ELSEWHERE"), "file is there");
     gj_put(gj_at(gj_path(r, "vulkan.driver_files"), 0), "status", gj_str("absent"));
     gi_analyse(r);
     IS("driver_file", "absent");
-    CHECK(warned(r, "VULKAN_DRIVER_MISSING"), "file missing for nvgfx's card");
+    CHECK(warned(r, "VULKAN_DRIVER_NOT_FOUND"), "no file in the usual place for nvgfx's card");
+    CHECK(!warned(r, "VULKAN_DRIVER_ELSEWHERE"), "and none in memory");
+    {
+        const gj *x;
+        for (x = gj_get(r, "warnings")->first; x; x = x->next)
+            if (!strcmp(gj_get_s(x, "code"), "VULKAN_DRIVER_NOT_FOUND"))
+                CHECK(strstr(gj_get_s(x, "message"), "DEVS:Drivers/nvk.nvdd") && !strstr(gj_get_s(x, "message"), "OpenGL") &&
+                      strstr(gj_get_s(x, "message"), "were not searched"), "it speaks of the place looked at only");
+    }
+    gj_put(gj_at(gj_path(r, "vulkan.driver_files"), 0), "in_memory", gj_bool(1));
+    gi_analyse(r);
+    IS("driver_file", "absent");
+    CHECK(warned(r, "VULKAN_DRIVER_ELSEWHERE") && !warned(r, "VULKAN_DRIVER_NOT_FOUND"), "loaded from another place");
+    CHECK(!strcmp(stage(r, "driver_file", "detail"), "nvk.nvdd is in memory"), "and the step says so");
     CHECK(gj_path(r, "vulkan.stages")->count == 5, "a second analysis replaces the first");
     gj_free(r);
     r = report("1234:1111", NULL, 0);
     gj_put(gj_at(gj_path(r, "vulkan.driver_files"), 0), "status", gj_str("absent"));
     gi_analyse(r);
-    CHECK(!warned(r, "VULKAN_DRIVER_MISSING"), "no NVIDIA card, nothing missing");
+    CHECK(!warned(r, "VULKAN_DRIVER_NOT_FOUND"), "no NVIDIA card, nothing missing");
+    give(r, "driver_log", "[NVK] NVK cannot drive the card\nnouveau: gr: firmware unavailable\n");
+    gi_analyse(r);
+    CHECK(!warned(r, "NVK_REJECTED_CARD") && !warned(r, "FIRMWARE_NOT_LOADED"), "a log without a card warns of nothing");
     gj_free(r);
 }
 

@@ -265,7 +265,8 @@ The Vulkan section shows what is known without starting anything: GPUInfo
 reads files and the NVIDIA driver's log, and opens no Vulkan driver. Each
 step has its own line, because none of them proves the next:
 
-  Driver file     nvk.nvdd, the Vulkan driver for NVIDIA cards, is on disk
+  Driver file     nvk.nvdd, the Vulkan driver for NVIDIA cards, is in
+                  DEVS:Drivers (other places are not searched)
   NVK's answer    what the driver wrote into its log about the card
   Devices         what a test program was offered
   Work            a buffer the card filled and the processor checked; no

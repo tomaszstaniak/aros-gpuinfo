@@ -215,7 +215,18 @@ static int in_ram(const char *path)
     return same;
 }
 
-static void driver_log(gj *vk)
+/* Whether nvgfx.hidd has a card. DEVS:Monitors/NVidia loads the module on
+   computers without one as well. */
+static int drives_card(const gj *report)
+{
+    const gj *l = gj_get(report, "drivers"), *d;
+    for (d = l ? l->first : NULL; d; d = d->next)
+        if (gj_get_s(d, "name") && !strcmp(gj_get_s(d, "name"), "NVGfx"))
+            return 1;
+    return 0;
+}
+
+static void driver_log(const gj *report, gj *vk)
 {
     gj *log = gj_set_obj(vk, "driver_log");
     char name[128], err[120];
@@ -251,20 +262,21 @@ static void driver_log(gj *vk)
     if (!read_text(path, log, err, sizeof(err)))
         gj_put(log, "reason", gj_str(err));
     /* A driver in memory does not prove that it wrote this file: writing may
-       have failed, or the variable was changed. Only a file the driver puts
-       into T: in RAM cannot be older than the start. */
+       have failed, or the variable was changed. T: in RAM is empty at every
+       start, so a file there is taken for this start's when the driver has
+       a card. */
     if (!running)
     {
         gj_put(log, "written", gj_str("in an earlier start"));
         gj_put(log, "reason", gj_str("not of this start: nvgfx.hidd is not in memory now"));
     }
-    else if (own_t && in_ram(path))
+    else if (own_t && in_ram(path) && drives_card(report))
     {
         gj_put(log, "this_start", gj_bool(1));
-        gj_put(log, "written", gj_str("in this start: T: is in RAM"));
+        gj_put(log, "written", gj_str("in this start: T: is in RAM and the driver has a card"));
     }
     else
-        gj_put(log, "written", gj_str("start not known: the file outlives a restart"));
+        gj_put(log, "written", gj_str("start not known: the driver does not mark it, and the file may be older or copied"));
 }
 
 static void imported(gj *vk, const char *path)
@@ -286,7 +298,7 @@ void gi_collect_vulkan(struct gi_coll *c)
     gj_set_str(vk, "mode", "passive: files and logs were read, no Vulkan driver was started");
     driver_files(vk);
     firmware(vk);
-    driver_log(vk);
+    driver_log(c->report, vk);
     if (c->opts && c->opts->vulkan_log)
         imported(vk, c->opts->vulkan_log);
 }
